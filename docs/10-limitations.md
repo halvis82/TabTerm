@@ -147,15 +147,14 @@ Used by focus mode. Does not help in normal tabbed mode.
 keystroke, not a feature.
 
 ### 0.5 Absolute filesystem path from a Finder drag
-HTML5 drag-and-drop yields a `File` object with a **name only**. `File.path` is an Electron
-extension, not web. `webkitGetAsEntry()` gives paths relative to a dropped directory root, never
-absolute. The File System Access API gives opaque handles.
+Chrome's drag-and-drop API exposes a Finder item's name and file metadata. It withholds the
+absolute pathname. `File.path` is an Electron extension, `webkitGetAsEntry()` reports paths inside
+the dropped tree, and File System Access gives opaque handles. See [ADR-0014](adr/0014-cut-finder-drag.md).
 
-**Disposition: cut.** See ADR-0014.
-
-The valuable adjacent behavior works fine and is implemented instead: paths **printed by a command**
-are clickable and Option-clickable, and `Cmd+Opt+C` in Finder copies a path as text
-for a normal paste.
+The companion can sometimes recover a unique original path using the item's metadata, common
+directories and Spotlight. If it cannot, copy the pathname as text in Finder with Command-Option-C.
+Drops that explicitly carry a path, such as a local file URI supplied by the source, can use
+that path directly. The extension stages path text without creating copies.
 
 ### 0.6 Making the extension's own name in the toolbar menu do something
 
@@ -542,7 +541,7 @@ Recorded so they are not reintroduced.
 | "Reject non-extension origins" as a security control | Origin headers are forgeable by any local process. The token is the only boundary |
 | "TabTerm daemon: small" in the memory table | Wrong once server-side VT state exists. Tens of MB per session |
 | "Duplicate" listed under natively supported tab behavior | Needs an explicit mirror-or-fork decision. Neither is a default |
-| Dragging a file from Finder inserts its path | Impossible. Cut, tier 0.5 |
+| Dragging a file from Finder inserts its path | Best-effort lookup. Chrome withholds the absolute path, tier 0.5 |
 | PATAPIM cited as prior art | Unverifiable. Removed. Chrome Secure Shell / hterm added instead |
 | Short reap timers are a safe default | Wrong for workspaces. Pinned by default, ADR-0012 |
 | Missing: macOS TCC | Not mentioned at all. Now tier 2.1, on the critical path |

@@ -308,7 +308,7 @@ const COVERS = [
   ['extension/src/terminal/color-picker', ['pane-label', 'highlights']],
   ['extension/src/terminal/markers', ['input-marks', 'highlights']],
   ['extension/src/launcher/stats-view', ['stats-persist', 'stats-scrolling']],
-  ['extension/src/terminal/dropped-folder', ['drop-a-file']],
+  ['daemon/src/dropped-files', ['drop-a-file']],
   ['extension/src/terminal/elapsed', ['timers-survive-refresh', 'terminal']],
   ['daemon/src/codex-', ['resume-and-tabs']],
   ['daemon/src/cleanup', ['sessions']],

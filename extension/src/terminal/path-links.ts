@@ -33,7 +33,7 @@ export interface PathLinkOptions {
   resolve: (candidates: string[]) => void;
   lookup: (candidate: string) => ResolvedPath | undefined;
   activate: (resolved: ResolvedPath, event: MouseEvent) => void;
-  openUrl: (url: string) => void;
+  openUrl: (url: string, event: MouseEvent) => void;
   /**
    * Links are inert unless a modifier is held.
    *
@@ -208,7 +208,7 @@ export function createPathLinkProvider(term: Terminal, opts: PathLinkOptions): I
             range,
             activate: (event) => {
               if (!held() || !isPrimaryClick(event)) return;
-              opts.openUrl(u.text);
+              opts.openUrl(u.text, event);
             },
           }),
         );

@@ -407,41 +407,6 @@ that default is free: it may belong to something else by now, and two rows on on
 a state binding refuses and nothing should be able to create behind its back. Otherwise the row
 is left unbound, which the settings page shows and a person can fix.
 
-### A dropped file gives its path, and is not read to do it
-
-A browser hands a page a dropped file's bytes and withholds where it came from, so taking one
-meant reading it, encoding it and writing a copy the daemon could name. A 298 MB archive dragged
-out of Downloads became a 398 MB string in a tab that then lost its WebGL context and filled its
-terminal with `xterm.js: Parsing error`. The daemon's size limit was the only one there was, and
-it applies after the page has already done all of that.
-
-**The page asks the daemon where the file already is, and the daemon looks properly.** A `stat` in
-the session's own directory, in the places a download or a screenshot lands, and in the folders
-this machine is known to work in answers the ordinary case for nothing. When none of them has it,
-Spotlight does: the second report was a 58 MB file four directories inside Downloads, which no
-list of guesses was ever going to hold. A native terminal is handed the path by the operating
-system and a browser is not, and asking the index is the nearest honest equivalent.
-
-**The size the drag reports is the disambiguation.** Several files can share a name, and the drag
-knows the size of the one that was actually dragged, so a match on both is the file. When nothing
-matches on size, a file of that name is still answered with rather than refusing the drop, because
-a file being written to as it is dragged reports a size that is already stale.
-
-That path goes to the prompt and nothing is read at all, which is what was asked for: "it should
-just paste the path to it regardless... it shouldn't do anything else", and then "it should behave
-exactly like iterm. files like that should just have their path linked. this should never result
-in an error".
-
-**And the size is asked before the file is read**, with the same number the daemon enforces, kept
-honest by a check that reads it out of the daemon's source. Copying is what happens only for a
-file from somewhere the daemon cannot see, and only when it is small enough to copy.
-
-**An image into an agent goes to the clipboard from where it is.** That decision belongs to the
-daemon and is made in one place for both routes, so a found file and a copied one are answered
-with the same message and the page cannot tell them apart. An image already on this machine
-therefore has no size limit either: the clipboard takes a path, and the copy only ever existed to
-manufacture one.
-
 ### The things you do to a pane need a pane
 
 Command Shift S on the start screen split the tab in two, and the start screen ended up squeezed
@@ -1600,72 +1565,27 @@ about the sessions TabTerm itself offers to open, where it can and does.
 
 ## 6.7 Dropping a file on the window
 
-A native terminal is handed the path of a dragged file and types it. A web page is not, and this is
-deliberate on Chrome's part rather than an oversight: the page gets the bytes and the name, and
-never where the file came from. There is nothing to type.
+A drop stages text or an original local pathname in the visible terminal. TabTerm shell-quotes
+paths with spaces or punctuation and inserts a trailing space. It never sends Enter. The rule
+also applies to images and to terminal programs such as Codex.
 
-So the path is made rather than read. The bytes go to the daemon, it writes a copy under its own
-state directory, and the path of the copy is staged at the prompt of the focused pane. An agent
-then reads a real file off disk and cannot tell the difference. The rules for the copy and for what
-is staged are in `05-security.md` section 4.
+Chrome exposes a Finder drop's name and file size but withholds the absolute pathname. When the
+drag source supplies local file URLs as text, TabTerm uses those directly. Otherwise the companion
+searches the terminal's working directory, common folders, recent directories and Spotlight. It
+accepts one matching path based on name, type and size. A lookup can miss a file outside those
+locations and the index, or find multiple matches. In either case there is a Finder shortcut in
+the notice: select the item, press Command-Option-C to copy its pathname, and paste it into the
+terminal. See [Chrome's absolute-path limitation](10-limitations.md#05-absolute-filesystem-path-from-a-finder-drag).
 
-The whole window is the target rather than a box inside it, because a file dragged over any part of
-TabTerm can sensibly be let go anywhere. While a drag carrying files is over the window, the window
-is tinted and outlined with a dashed border and says what letting go will do. The overlay takes no
-pointer events of its own, or it would swallow the drop it is advertising.
+A drop on a terminal goes to that pane. Elsewhere in the window it goes to the focused pane.
+The extension sends the paths together in drop order, once, even when focus changes during lookup.
+The new extension needs a companion that advertises path-only lookup for file metadata drops.
+During a mixed-version upgrade, dragging path text and copying a path in Finder work immediately.
 
-Three details that are easy to get wrong:
-
-- **`dragover` must call `preventDefault` on every event**, not only `dragenter`. Without it the
-  drop never fires at all and Chrome does its own thing, which is to leave the page and open the
-  file in the tab, taking the terminal off the screen to do it
-- **`dragleave` fires on every child boundary the pointer crosses**, and a window with a terminal
-  and a launcher in it is nothing but child boundaries. The highlight is therefore counted in and
-  out rather than set and cleared, or it flickers off in the middle of the window
-- **`dataTransfer.files` is empty during a drag** and only fills on the drop. What is being carried
-  is read from `types`, which is the only way to light the window up before the file is let go
-
-`drop-zone.ts` holds those decisions apart from the page, so they are asserted directly.
-
-### An image goes to the clipboard, not to the prompt
-
-A path is the useful answer for most files and the wrong one for an image dropped into an agent,
-where what somebody wants is the image itself. How an agent actually receives one was read out of
-the agents rather than guessed:
-
-| | How it takes an image |
-|---|---|
-| Claude Code | Binds `Ctrl+V` to an image paste and reads the clipboard with `the clipboard as PNGf` through `osascript` |
-| Codex | Reaches for the system clipboard the same way |
-
-The clipboard is the interface, so an image dropped into a pane running an agent is written, turned
-into a PNG with `sips` if it is not one, put on the clipboard, and followed by the paste key. The
-agent then takes it exactly as it would take a paste. Nothing about either agent is emulated and no
-key is invented.
-
-Only into an agent, which the daemon knows because a session running one has an `agentState`. In a
-shell that key means "take the next character literally" and a shell has no use for an image, so
-there a path is still what lands.
-
-**What was on the clipboard goes back afterwards.** It is saved before the image takes its place and
-restored once the drop has been taken. Text and an image both survive that round trip exactly, which
-was measured rather than assumed. Two things make it safe:
-
-- **When.** Nothing tells us a clipboard has been read, because reading one leaves no trace on
-  macOS, so putting it back too early would hand the agent the old clipboard instead of the image.
-  The page waits until the pane has printed something, which is the agent having acted on the key
-  rather than a guess about how long that takes, and caps that wait so a program that says nothing
-  never leaves the clipboard replaced for good
-- **Whether.** The restore only happens if the image we put there is still the thing on the
-  clipboard, compared by size through `clipboard info`. Copying something in that moment is never
-  undone
-
-A clipboard holding something that is neither text nor an image is left alone rather than restored
-badly, which is no worse than before any of this existed.
-
-Dragged text is staged as text, under the same rules as a selection sent from a page. Files win
-over text when a drag carries both, because a file dragged out of Finder carries its name as text
-as well and a bare filename at the prompt is not useful.
+The window accepts drops except in fields that handle their own input. The drop overlay ignores
+pointer events. The page cancels every accepted `dragover` to stop Chrome navigating to the file.
+It uses `dataTransfer.types` during the drag and reads the files or text during `drop`. Enter
+and leave events are counted so the overlay stays visible across child elements.
 
 ## 7. Notifications
 

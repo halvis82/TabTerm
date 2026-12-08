@@ -13,16 +13,21 @@ import { openTerminal, evaluate, sleep, type, press, ready, finish, waitFor } fr
 import { reporter } from '../cdp.mjs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, '..', 'fixtures', 'agent-redraw.sh');
-const target = '/tmp/tt-agent-path-probe.txt';
+const work = mkdtempSync('/tmp/tt-agent-');
+const target = join(work, 'probe.txt');
+// The page scans as soon as the shell echoes a pathname. Create the file before typing it.
+writeFileSync(target, '');
+process.on('exit', () => rmSync(work, { recursive: true, force: true }));
 
 const r = reporter();
 const { client } = await openTerminal();
 await waitFor(client, "document.querySelector('.launcher-input')");
 
-await type(client, `touch ${target}; sh ${script} ${target}`);
+await type(client, `sh ${JSON.stringify(script)} ${target}`);
 await sleep(3000);
 
 const onScreen = String(await evaluate(client, 'window.__tabterm.readScreen() ?? ""'));

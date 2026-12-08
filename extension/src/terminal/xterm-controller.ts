@@ -128,6 +128,8 @@ export class XtermController {
   readonly term: Terminal;
   readonly #fit: FitAddon;
   #webgl: WebglAddon | null = null;
+  #commandRelease: MouseEvent | null = null;
+  #commandReleaseUsed = false;
   /** Said once per pane. A program that keeps the mouse would otherwise say it on every click. */
   #saidMouseHint = false;
 
@@ -360,31 +362,7 @@ export class XtermController {
 
     this.term.open(opts.container);
     this.#tryWebgl();
-    /*
-     * A Command click belongs to the terminal and is never also a click in the program.
-     *
-     * A program that asked for the mouse is told about every click, and Codex opens a link it is
-     * told was clicked. So a Command click on one of its links opened it twice: once here and once
-     * there. Keeping it back only while a link was under the pointer was not enough: Codex redraws
-     * its screen constantly, each redraw makes the emulator look for the link again, and a click in
-     * that gap still went through. So every Command click is kept back, as in iTerm. The mouse
-     * protocol cannot say Command was held anyway, so a program would only ever have seen a plain
-     * click. Stopped at the screen, where the emulator's link handling has already seen it, and
-     * before the element the emulator reports clicks from, which is also what focused the terminal.
-     */
-    const screen = this.term.element?.querySelector('.xterm-screen');
-    if (screen instanceof HTMLElement) {
-      const keepFromProgram = (e: MouseEvent): void => {
-        if (!e.metaKey || this.term.modes.mouseTrackingMode === 'none') return;
-        e.stopPropagation();
-        if (e.type === 'mousedown') {
-          e.preventDefault();
-          this.term.focus();
-        }
-      };
-      screen.addEventListener('mousedown', keepFromProgram);
-      screen.addEventListener('mouseup', keepFromProgram);
-    }
+    this.#bindCommandClick();
     /*
      * Pictures: `imgcat` and the iTerm2 inline image protocol, and Sixel, as in iTerm2, WezTerm and
      * Ghostty. Drawn by the page from the output as it arrives, so they show live. A reload draws
@@ -1074,6 +1052,62 @@ export class XtermController {
       shift: false,
     };
     for (let i = 0; i < Math.abs(rows); i++) mouse.triggerMouseEvent.call(mouse, report);
+    return true;
+  }
+
+  #bindCommandClick(): void {
+    const terminal = this.term.element;
+    const screen = terminal?.querySelector<HTMLElement>('.xterm-screen');
+    if (!terminal || !screen) return;
+
+    let commandPress = false;
+    const keepFromProgram = (event: MouseEvent): void => {
+      if (this.term.modes.mouseTrackingMode === 'none') return;
+      event.stopImmediatePropagation();
+      if (event.type === 'mousedown') {
+        event.preventDefault();
+        this.term.focus();
+      }
+    };
+
+    // Choose the owner on press. Changing Command mid-click must never give the same
+    // gesture to both xterm's linkifier and the program's mouse handler.
+    terminal.addEventListener(
+      'mousedown',
+      (event) => {
+        if (event.button !== 0) return;
+        commandPress = event.metaKey;
+        if (commandPress && !event.composedPath().includes(screen)) keepFromProgram(event);
+      },
+      true,
+    );
+    terminal.addEventListener(
+      'mouseup',
+      (event) => {
+        if (event.button !== 0) return;
+        this.#commandRelease = commandPress ? event : null;
+        this.#commandReleaseUsed = false;
+        commandPress = false;
+        if (this.#commandRelease === event && !event.composedPath().includes(screen)) {
+          keepFromProgram(event);
+        }
+      },
+      true,
+    );
+
+    // On the screen, let xterm's linkifier see the event first. Its mouse reporting listener
+    // is on the parent terminal element. The capture handlers also cover the viewport itself.
+    screen.addEventListener('mousedown', (event) => {
+      if (event.button === 0 && commandPress) keepFromProgram(event);
+    });
+    screen.addEventListener('mouseup', (event) => {
+      if (this.#commandRelease === event) keepFromProgram(event);
+    });
+  }
+
+  takeCommandClick(event: MouseEvent): boolean {
+    if (this.#commandRelease !== event || !event.metaKey || this.#commandReleaseUsed) return false;
+    this.#commandReleaseUsed = true;
     return true;
   }
 

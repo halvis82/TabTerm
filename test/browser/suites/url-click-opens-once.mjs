@@ -36,7 +36,7 @@ const meta = (type) =>
     windowsVirtualKeyCode: 91,
   });
 
-async function trial(label, { osc8, mouse, command }) {
+async function trial(label, { osc8, mouse, command, commandOnRelease = command, repeat = false }) {
   const id = `tabterm-once-${label}`;
   const url = `https://example.com/${id}`;
   const text = osc8 ? `\\u001b]8;;${url}\\u001b\\\\${url}\\u001b]8;;\\u001b\\\\` : url;
@@ -60,18 +60,25 @@ async function trial(label, { osc8, mouse, command }) {
   await sleep(800);
   const before = String(await evaluate(client, `window.__tabterm.readScreen()`));
   const x = Math.round(geo.left + 12.5 * geo.cellWidth);
-  for (const kind of ['mousePressed', 'mouseReleased']) {
-    await client.send('Input.dispatchMouseEvent', {
-      type: kind,
+  const button = (type, modified) =>
+    client.send('Input.dispatchMouseEvent', {
+      type,
       x,
       y,
       button: 'left',
       clickCount: 1,
-      modifiers,
+      modifiers: modified ? 4 : 0,
     });
-    await sleep(100);
+  await button('mousePressed', command);
+  if (command !== commandOnRelease) await meta(commandOnRelease ? 'rawKeyDown' : 'keyUp');
+  await button('mouseReleased', commandOnRelease);
+  if (repeat) {
+    // The first open can change which tab is active. Bring this same terminal forward immediately.
+    await client.send('Page.bringToFront');
+    await button('mousePressed', command);
+    await button('mouseReleased', commandOnRelease);
   }
-  if (command) await meta('keyUp');
+  if (commandOnRelease) await meta('keyUp');
   await sleep(1500);
   const tabs = (await listTargets()).filter((t) => String(t.url).includes(id));
   const after = String(await evaluate(client, `window.__tabterm.readScreen()`));
@@ -110,6 +117,40 @@ r.ok(
   `${String(plain.tabs)} tabs, ${String(dialogs - seenDialogs)} dialogs`,
 );
 r.ok('and the program is told about it', plain.clicks > 0, `${String(plain.clicks)} reports`);
+
+const pressedFirst = await trial('command-after-press', {
+  osc8: true,
+  mouse: true,
+  command: false,
+  commandOnRelease: true,
+});
+r.ok(
+  'pressing Command after mouse-down does not give the program’s click to the link handler',
+  pressedFirst.tabs === 0 && pressedFirst.clicks > 0,
+  `${pressedFirst.tabs} tabs, ${pressedFirst.clicks} click reports`,
+);
+const releasedFirst = await trial('command-before-release', {
+  osc8: true,
+  mouse: true,
+  command: true,
+  commandOnRelease: false,
+});
+r.ok(
+  'releasing Command early never sends an orphan release to the program',
+  releasedFirst.tabs === 0 && releasedFirst.clicks === 0,
+  `${releasedFirst.tabs} tabs, ${releasedFirst.clicks} click reports`,
+);
+const repeated = await trial('two-fast-clicks', {
+  osc8: true,
+  mouse: true,
+  command: true,
+  repeat: true,
+});
+r.ok(
+  'two separate Command clicks on the same link open two tabs even in quick succession',
+  repeated.tabs === 2 && repeated.clicks === 0,
+  `${repeated.tabs} tabs, ${repeated.clicks} click reports`,
+);
 
 await finish();
 r.done();

@@ -27,7 +27,6 @@ import { PaneChooser, SessionBubble } from './pane-chooser.js';
 import { openLabelForm } from './label-form.js';
 import { describeError } from './describe-error.js';
 import { XtermController } from './xterm-controller.js';
-import { resolveDroppedFolder } from './dropped-folder.js';
 import {
   DEFAULT_LABEL_OPACITY,
   DEFAULT_LABEL_SCALE,
@@ -44,7 +43,8 @@ import {
   DROP_LABEL,
   droppedText,
   hasItsOwnDropTarget,
-  MAX_DROP_BYTES,
+  filePathsFromDrop,
+  safeDroppedPath,
   MAX_DROPPED_FILES,
   whatIsCarried,
 } from './drop-zone.js';
@@ -222,6 +222,7 @@ const pageStartedAt = Date.now();
 /** What the daemon's live checks found. See `attention.ts` in the daemon. */
 let attention: readonly Concern[] = [];
 let companionVersion = 'Connecting';
+let dropPathLookup = false;
 let scrollbackBytes: number | null = null;
 let backgroundTimeout: number | null | undefined;
 /**
@@ -944,8 +945,6 @@ let currentCwd = '';
 
 /** Links are inert unless Command is held, so ordinary text selection stays safe. */
 let cmdHeld = false;
-/** The link opened last and when, so one click cannot open two tabs. See `openUrl`. */
-let lastOpenedUrl = { url: '', at: 0 };
 /** The copy button beside a link pointed at with Command held. See `link-copy.ts`. */
 const linkCopy = new LinkCopyButton();
 
@@ -3759,17 +3758,7 @@ function installModifierTracking(): void {
   });
 }
 
-/**
- * A file dropped anywhere on the window becomes a path at the prompt.
- *
- * A native terminal is handed the path of a dragged file and types it. A web page is not: Chrome
- * gives the page the bytes and the name and withholds where the file came from, on purpose. So the
- * daemon writes a copy and answers with the path of that, which is what lands at the prompt.
- *
- * Without any of this Chrome does its own thing with a dropped file, which is to leave the page
- * and open the file in the tab. That is never what somebody dragging onto a terminal wanted, and
- * it takes their terminal off the screen to do it.
- */
+/** Stage a path or text from one browser drop without letting Chrome navigate away. */
 function installDropTarget(): void {
   const overlay = document.getElementById('drop');
   const label = overlay?.querySelector('span') ?? null;
@@ -3818,35 +3807,30 @@ function installDropTarget(): void {
     show(false);
     if (!carried || notOurs(e)) return;
     e.preventDefault();
-    if (carried === 'files') {
-      /*
-       * A folder is separated out before anything tries to read it.
-       *
-       * Chrome puts a dropped folder in `files` like anything else, with no bytes behind it, so it
-       * went down the path that reads a file and reported that it could not be read. It is a
-       * directory, which `webkitGetAsEntry` is the only way to find out, and it has to be asked
-       * during the event: the entries are gone by the next tick.
-       */
-      const entries = [...(e.dataTransfer?.items ?? [])].map((item) =>
-        item.kind === 'file' ? item.webkitGetAsEntry() : null,
-      );
-      const folders = entries.filter((entry) => entry?.isDirectory === true).map((e2) => e2!.name);
-      const files = [...(e.dataTransfer?.files ?? [])].filter((f) => !folders.includes(f.name));
-      for (const name of folders) takeDroppedFolder(name);
-      if (files.length > 0) takeDroppedFiles(files);
+    const data = e.dataTransfer;
+    if (!data) return;
+    const pane = paneForDrop(e.target);
+    if (!pane) {
+      noPaneForDrop();
       return;
     }
-    /*
-     * Dragged text is staged the way selected text sent from a page is staged.
-     *
-     * Asked for as "what if we have some text selected and we try to drag and drop it in and it
-     * just pastes that text. why wouldn't that work". There was no reason, other than that only
-     * files were being looked at.
-     */
-    const text = droppedText(
-      e.dataTransfer?.getData('text/plain') || (e.dataTransfer?.getData('text/uri-list') ?? ''),
-    );
-    if (text) stageAtPrompt(text);
+    const paths = filePathsFromDrop(data.getData('text/uri-list'));
+    if (paths) {
+      stageDroppedPaths(paths, pane);
+    } else if (carried === 'files') {
+      // Chrome's directory flag is only available during the drop event.
+      const items = [...data.items].filter((item) => item.kind === 'file');
+      const names = items.flatMap((item): { name: string; size?: number }[] => {
+        const entry = item.webkitGetAsEntry();
+        if (entry?.isDirectory) return [{ name: entry.name }];
+        const file = item.getAsFile();
+        return file ? [{ name: file.name, size: file.size }] : [];
+      });
+      takeDroppedFiles(names, pane.sessionId);
+    } else {
+      const text = droppedText(data.getData('text/plain') || data.getData('text/uri-list'));
+      if (text) client?.write(pane.streamId, new TextEncoder().encode(text));
+    }
   });
 }
 
@@ -3857,10 +3841,14 @@ function installDropTarget(): void {
  * behind it, and staging into that one put text where it could not be seen, waiting to be carried
  * along by whatever was typed next.
  */
-function paneForDrop(): { streamId: number; sessionId: string } | undefined {
-  const pane = panesHost?.get(splitView?.focused ?? panesHost.all[0]?.paneId ?? '');
-  if (!pane) return undefined;
-  return pane.element.getBoundingClientRect().height > 4 ? pane : undefined;
+function paneForDrop(
+  target: EventTarget | null,
+): { streamId: number; sessionId: string } | undefined {
+  const terminal = target instanceof Element ? target.closest('.pane-terminal') : null;
+  const pane = terminal
+    ? panesHost?.all.find(({ element }) => element === terminal)
+    : panesHost?.get(splitView?.focused ?? panesHost.all[0]?.paneId ?? '');
+  return pane?.streamId && pane.element.getBoundingClientRect().height > 4 ? pane : undefined;
 }
 
 /** Say a drop had nowhere to go, where a drop was made. */
@@ -3871,153 +3859,59 @@ function noPaneForDrop(): void {
   }, 2200);
 }
 
-/** Put text at the prompt of the pane in front, staged and never run. */
-function stageAtPrompt(text: string): void {
-  const pane = paneForDrop();
-  if (!pane) {
-    noPaneForDrop();
-    return;
-  }
-  client?.write(pane.streamId, new TextEncoder().encode(text));
+/** A lookup can finish after the user has moved on to a different pane. */
+const droppedWaiting = new Map<string, { sessionId: string; count: number; timer: number }>();
+let nextDropId = 0;
+
+function cancelDroppedLookups(): void {
+  dropPathLookup = false;
+  for (const { timer } of droppedWaiting.values()) clearTimeout(timer);
+  droppedWaiting.clear();
 }
 
-/** Folders this machine is known to work in, from the start screen's own list. */
-let knownFolders: readonly string[] = [];
-
-/**
- * What to do with a folder somebody dropped on a pane.
- *
- * His words: "drag and drop folders doesn't work… it should just give hte path to the folder". The
- * path is the one thing a browser will not hand over, so it is looked up by name among the folders
- * this machine is known to work in. When that answers, the path goes to the prompt the way a
- * dropped file's path does. When it does not, the reason is said, rather than leaving a drop that
- * appears to do nothing at all.
- */
-function takeDroppedFolder(name: string): void {
-  const found = resolveDroppedFolder(name, knownFolders);
-  if ('path' in found) {
-    stageAtPrompt(quotePath(found.path));
-    return;
-  }
+function droppedPathUnavailable(): void {
   setStatus(
-    found.ambiguous > 1
-      ? `Several folders are called ${name}. Chrome does not say which one was dropped`
-      : `Chrome does not give a dropped folder's path, and ${name} is not in your recent folders`,
+    'Path unavailable. In Finder, press ⌘⌥C to copy the pathname, then paste it here.',
     'warn',
   );
 }
 
-/** Hand each dropped file to the daemon, which writes it and answers with what to do about it. */
-/**
- * Files waiting on the daemon to say where they already are, by name.
- *
- * A drop asks first and copies second, because the path is what was asked for and a copy is only
- * the fallback for a file this daemon cannot see. The answer comes back by name, so what is held
- * here is what to do with each one if it turns out not to be findable.
- */
-const droppedWaiting = new Map<string, File>();
+function stageDroppedPaths(paths: readonly string[], pane: { streamId: number }): void {
+  const safe = paths.slice(0, MAX_DROPPED_FILES).filter(safeDroppedPath);
+  if (safe.length > 0) {
+    client?.write(pane.streamId, new TextEncoder().encode(safe.map(quotePath).join(' ') + ' '));
+  }
+  if (safe.length < Math.min(paths.length, MAX_DROPPED_FILES)) droppedPathUnavailable();
+  else if (paths.length > MAX_DROPPED_FILES) {
+    setStatus(`Added the first ${String(MAX_DROPPED_FILES)} paths`, 'warn');
+  }
+}
 
-/**
- * How long to wait for that answer before copying anyway.
- *
- * A drop that appears to do nothing is worse than a drop that takes a moment, and the daemon
- * answering is a `stat` in a handful of directories.
- */
-const FIND_DROPPED_MS = 1500;
-
-function takeDroppedFiles(files: File[]): void {
-  const pane = paneForDrop();
-  if (!pane?.sessionId || !client) {
-    noPaneForDrop();
+function takeDroppedFiles(
+  names: readonly { name: string; size?: number }[],
+  sessionId: string,
+): void {
+  // An older companion's lookup can copy images to the system clipboard.
+  if (!client || !dropPathLookup || names.length === 0) {
+    droppedPathUnavailable();
     return;
   }
-
-  const taking = files.slice(0, MAX_DROPPED_FILES);
-  if (taking.length < files.length) {
-    setStatus(`Taking the first ${String(MAX_DROPPED_FILES)} files`, 'warn');
+  const requestId = String(++nextDropId);
+  const count = Math.min(names.length, MAX_DROPPED_FILES);
+  const timer = window.setTimeout(() => {
+    droppedWaiting.delete(requestId);
+    droppedPathUnavailable();
+  }, 5000);
+  droppedWaiting.set(requestId, { sessionId, count, timer });
+  if (count < names.length) {
+    setStatus(`Looking up the first ${String(MAX_DROPPED_FILES)} paths`, 'warn');
   }
-
-  /**
-   * Asked where these already are, before a byte is read.
-   *
-   * Every dropped file, whatever it is. A file on this machine has a path, and from a path the
-   * daemon can do either thing: put an image on an agent's clipboard, or stage the path at a
-   * prompt. Reading it was only ever how a path was manufactured for a file that could not be
-   * found, and for a 298 MB archive it was not a fallback at all: it killed the tab.
-   */
-  for (const file of taking) droppedWaiting.set(file.name, file);
   client.send({
     t: 'find-dropped',
-    sessionId: pane.sessionId,
-    // The size goes with the name: it is what tells two files of one name apart.
-    names: taking.map((file) => ({ name: file.name, size: file.size })),
+    requestId,
+    sessionId,
+    names: names.slice(0, count),
   });
-  setTimeout(() => {
-    // Whatever the daemon could not find is taken the only other way there is.
-    const left = [...droppedWaiting.values()];
-    droppedWaiting.clear();
-    for (const file of left) void copyDroppedFile(file);
-  }, FIND_DROPPED_MS);
-}
-
-/**
- * Take a copy of a dropped file, which is the only way to give a path to one from elsewhere.
- *
- * The size is asked before the file is read, because reading it is what costs. The daemon has
- * always refused a file past this size and it refused it after the page had read the whole thing
- * into memory and encoded it: a 298 MB archive dropped from Downloads became a 398 MB string in a
- * tab that then lost its WebGL context and filled its terminal with parse errors. The size is
- * known from the drag itself, before a single byte is touched.
- */
-async function copyDroppedFile(file: File): Promise<void> {
-  const pane = paneForDrop();
-  if (!pane?.sessionId || !client) {
-    noPaneForDrop();
-    return;
-  }
-  if (file.size > MAX_DROP_BYTES) {
-    /*
-     * Said as what it is: this file could not be found, so there was no path to give.
-     *
-     * The message used to lead with the size and a copying limit, which reads as a refusal over
-     * how big the file is when the file was on the machine the whole time and simply was not
-     * located. What to do about it is the useful half.
-     */
-    setStatus(
-      `${file.name} could not be found on this machine, so there is no path to paste`,
-      'warn',
-    );
-    return;
-  }
-  let data: string;
-  try {
-    data = toBase64(new Uint8Array(await file.arrayBuffer()));
-  } catch {
-    setStatus(`${file.name} could not be read`, 'error');
-    return;
-  }
-  client.send({
-    t: 'stage-file',
-    sessionId: pane.sessionId,
-    name: file.name,
-    type: file.type,
-    data,
-  });
-}
-
-/**
- * Base64 without going through a string a character at a time.
- *
- * `btoa` takes a string, and building one with `String.fromCharCode(...bytes)` overflows the call
- * stack somewhere around a hundred thousand arguments, which an image passes without trying.
- */
-function toBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const CHUNK = 0x8000;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
-  }
-  return btoa(binary);
 }
 
 // ---------------------------------------------------------------------------
@@ -4242,11 +4136,6 @@ function buildHosts(): void {
     openUrl: (url) => {
       // Scheme allowlist. Anything else stays inert text. See docs/05-security.md §4.
       if (!/^https?:\/\//i.test(url)) return;
-      // One click, one tab. A second request for the same link within a second is the same
-      // click arriving by another route, as "codex links open twice" was.
-      const now = Date.now();
-      if (url === lastOpenedUrl.url && now - lastOpenedUrl.at < 1000) return;
-      lastOpenedUrl = { url, at: now };
       void chrome.tabs.create({ url });
     },
     modifierHeld: () => cmdHeld,
@@ -7178,11 +7067,13 @@ function statusFor(s: ConnectionStatus): void {
       askForSettings();
       return;
     case 'retrying':
+      cancelDroppedLookups();
       setStatus('tabtermd is not responding. Retrying', 'error');
       setFavicon('disconnected');
       connectionWasLost = true;
       return;
     case 'closed':
+      cancelDroppedLookups();
       setStatus('Disconnected', 'error');
       connectionWasLost = true;
       return;
@@ -7196,6 +7087,7 @@ function onControl(msg: ServerMessage): void {
   switch (msg.t) {
     case 'auth-ok': {
       companionVersion = msg.serverVersion;
+      dropPathLookup = msg.dropPathLookup === true;
       companionUpdate = null;
       if (workspaceId)
         client?.send({
@@ -7652,60 +7544,19 @@ function onControl(msg: ServerMessage): void {
       return;
     }
 
-    case 'file-staged': {
-      const target = [...(panesHost?.all ?? [])].find((p) => p.sessionId === msg.sessionId);
-      if (!target) return;
-      if (msg.as === 'clipboard') {
-        /*
-         * The image is on the system clipboard, so the paste key is what finishes the drop.
-         *
-         * This is how both agents actually take an image, read out of their own binaries rather
-         * than guessed: Claude Code binds Ctrl+V to an image paste and reads PNG data off the
-         * clipboard, and Codex reaches for the clipboard the same way. Nothing is being emulated.
-         * The image goes where they already look and this presses the key they already listen for.
-         */
-        client?.write(target.streamId, new Uint8Array([0x16]));
-        setStatus(`${msg.name} pasted`, 'ok');
-        /*
-         * And then what was on the clipboard goes back.
-         *
-         * Once the pane has said something, which is the agent having acted on the key. Nothing
-         * tells us a clipboard has been read, because reading one leaves no trace, so a pane that
-         * has printed is the nearest thing to being told. The wait is capped so a program that
-         * says nothing never leaves the clipboard replaced for good, and the daemon puts it back
-         * only if our image is still the thing sitting on it.
-         */
-        panesHost?.onceOutput(target.paneId, 4000, () => {
-          setTimeout(() => {
-            client?.send({ t: 'restore-clipboard', sessionId: msg.sessionId });
-          }, 600);
-        });
-      } else {
-        /*
-         * Quoted, because the name came off a dragged file and may hold a space or worse, and
-         * with a trailing space rather than a newline so it is staged and not run. The same rule
-         * everything else that puts text at a prompt follows. See docs/05-security.md.
-         */
-        client?.write(target.streamId, new TextEncoder().encode(`${quotePath(msg.path)} `));
-        setStatus(`${msg.name} is at the prompt`, 'ok');
-      }
-      setTimeout(() => {
-        setStatus('', 'hidden');
-      }, 2200);
-      return;
-    }
-
     case 'dropped-found': {
-      /*
-       * The path it already had, which is all a drop was ever asked to give.
-       *
-       * Each name that came back is staged and taken off the waiting list, so the timer that
-       * copies whatever is left has nothing to do for it.
-       */
-      for (const { name, path } of msg.found) {
-        if (!droppedWaiting.delete(name)) continue;
-        stageAtPrompt(`${quotePath(path)} `);
-      }
+      if (msg.requestId === undefined) return;
+      const request = droppedWaiting.get(msg.requestId);
+      if (!request || request.sessionId !== msg.sessionId) return;
+      clearTimeout(request.timer);
+      droppedWaiting.delete(msg.requestId);
+      const pane = panesHost?.forSession(request.sessionId);
+      if (!pane?.streamId || pane.element.getBoundingClientRect().height <= 4) return;
+      stageDroppedPaths(
+        msg.found.map(({ path }) => path),
+        pane,
+      );
+      if (msg.found.length < request.count) droppedPathUnavailable();
       return;
     }
 
@@ -7756,15 +7607,6 @@ function onControl(msg: ServerMessage): void {
         ['live', 'resumable', 'restorable', 'servers', 'templates'],
       );
       launcher?.setState(msg.state);
-      /*
-       * Kept, because a dropped folder arrives as a name and nothing else.
-       *
-       * Chrome hands over the bytes of a dropped file and never its path, and a folder has no
-       * bytes, so a folder dropped on a pane produced a zero-length read and a message saying it
-       * could not be read. The name is real though, and these are the folders this machine is
-       * known to work in, so a name that matches exactly one of them is an answer.
-       */
-      knownFolders = msg.state.recentDirs.map((d) => d.path);
       const homeWasUnknown = launcherHome === '';
       launcherHome = msg.state.home;
       /*

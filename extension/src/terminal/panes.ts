@@ -81,8 +81,6 @@ export class PaneHost {
   #pointer: { paneId: string; clientY: number } | null = null;
   readonly #offerAt = new Map<string, (clientY: number) => void>();
   readonly #byStream = new Map<number, string>();
-  /** Callbacks waiting for a pane to say something. See `onceOutput`. */
-  readonly #awaitingOutput = new Map<string, () => void>();
 
   constructor(opts: PaneHostOptions) {
     this.#opts = opts;
@@ -196,8 +194,12 @@ export class PaneHost {
       createPathLinkProvider(controller.term, {
         resolve: (candidates) => this.#opts.resolvePaths(paneId, candidates),
         lookup: this.#opts.lookupPath,
-        activate: (resolved, event) => this.#opts.openPath(paneId, resolved, event),
-        openUrl: this.#opts.openUrl,
+        activate: (resolved, event) => {
+          if (controller.takeCommandClick(event)) this.#opts.openPath(paneId, resolved, event);
+        },
+        openUrl: (url, event) => {
+          if (controller.takeCommandClick(event)) this.#opts.openUrl(url);
+        },
         modifierHeld: this.#opts.modifierHeld,
         onHover: (text, range) => this.#opts.onLinkHover?.(controller.term, text, range),
         onLeave: () => this.#opts.onLinkLeave?.(),
@@ -211,8 +213,7 @@ export class PaneHost {
      */
     controller.term.options.linkHandler = {
       activate: (event, uri) => {
-        if (event.button !== 0 || !(this.#opts.modifierHeld() || event.metaKey)) return;
-        this.#opts.openUrl(uri);
+        if (controller.takeCommandClick(event)) this.#opts.openUrl(uri);
       },
     };
 
@@ -292,34 +293,7 @@ export class PaneHost {
   write(streamId: number, data: Uint8Array, ack: (bytes: number) => void): void {
     const pane = this.paneForStream(streamId);
     pane?.controller.write(data, ack);
-    if (pane && data.length > 0) {
-      this.#sawOutput(pane.paneId);
-      const waiting = this.#awaitingOutput.get(pane.paneId);
-      if (waiting) {
-        this.#awaitingOutput.delete(pane.paneId);
-        waiting();
-      }
-    }
-  }
-
-  /**
-   * Call back the first time this pane says anything, or after the wait runs out.
-   *
-   * Used after an image is pasted: a pane that has printed something has acted on the key, which
-   * is the nearest thing to being told the clipboard has been read. Reading a clipboard leaves no
-   * trace, so there is nothing better to wait for, and the timeout is there because a program that
-   * says nothing at all must not leave the clipboard replaced for good.
-   */
-  onceOutput(paneId: string, timeoutMs: number, done: () => void): void {
-    let finished = false;
-    const once = (): void => {
-      if (finished) return;
-      finished = true;
-      this.#awaitingOutput.delete(paneId);
-      done();
-    };
-    this.#awaitingOutput.set(paneId, once);
-    setTimeout(once, timeoutMs);
+    if (pane && data.length > 0) this.#sawOutput(pane.paneId);
   }
 
   /**

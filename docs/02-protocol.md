@@ -76,6 +76,7 @@ Rules, all enforced:
 | `get-notify-policy` / `set-notify-policy` | `policy{}` | Partial. Threshold clamped to 5s..10m |
 | `get-agent-hooks` / `set-agent-hooks` | `enabled` | Writes agent CLI settings. See `09-agent-integration.md` |
 | `clear-scrollback` | `sessionId` | Drops every stored copy, not just the screen |
+| `find-dropped` | `sessionId`, `requestId?`, `names[]` | Resolve up to eight dropped names to original paths. A file includes its size and a directory omits it |
 | `list-live-sessions` | | Sessions that have run something, with a preview of their screen |
 | `complete-path` | `partial` | Directory completion. The daemon reads the filesystem; a page cannot |
 | `choose-folder` | `from` | Command Shift G in a folder box: the macOS Choose a Folder window at `from`. Answered with `folder-chosen` (`from`, `path` or `null` when cancelled) |
@@ -140,11 +141,17 @@ Both fields are optional, so an older extension still reports and is simply not 
 | `attention` | `concerns[]` | To every connection whenever the live checks change their answer, and in reply to `get-attention`. See `05-security.md` |
 | `live-sessions` | `sessions[]` | Each with `attached`, `busy`, `keptAlive?` and a `preview`. See §4.1 |
 | `path-completion` | `partial`, `completed`, `matches[]` | `partial` is echoed so a stale answer can be dropped |
+| `dropped-found` | `sessionId`, `requestId?`, `found[]` | One lookup result. Entries contain the names and original paths the companion resolved in request order |
 | `folder-checked` | `path`, `exists`, `isFile?`, `error?`, `checkId?` | `path` and `checkId` are both echoed. A folder that is not there is an answer, not an error |
 | `resumable-sessions` | `sessions[]` | Each with `agent`, `cwd`, `modifiedAt` and a `summary?`. Never contains one that would fail |
 | `pane-detached` | `workspaceId`, `newWorkspaceId` | The tab opens the new workspace beside itself |
 | `session-detached-to-tab` | `sessionId`, `fromWorkspaceId`, `newWorkspaceId` | Answered to the tab that asked, which is not the tab it left. `fromWorkspaceId` is where the new tab goes beside |
 | `error` | `code`, `message`, `context?` | Never a bare string |
+
+`auth-ok` advertises `dropPathLookup: true` when `find-dropped` is a path-only lookup and
+echoes `requestId` in its single reply. The extension uses that field to associate a reply with
+its drop. Older companions omit the capability, so the extension stages supplied paths directly
+and shows Finder's copy-path shortcut for file metadata drops.
 
 ### 4.1 Which sessions are live
 

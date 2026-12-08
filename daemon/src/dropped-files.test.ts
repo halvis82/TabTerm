@@ -176,8 +176,7 @@ describe('finding a dropped file anywhere on the machine', () => {
     const found = await findDroppedFile('beer_50000.json', 4096, [here], () =>
       Promise.resolve([target]),
     );
-    expect(found?.path).toBe(target);
-    expect(found?.isFile).toBe(true);
+    expect(found).toBe(target);
   });
 
   it('prefers the one whose size matches, because a name is not unique', async () => {
@@ -186,16 +185,31 @@ describe('finding a dropped file anywhere on the machine', () => {
     const found = await findDroppedFile('beer_50000.json', 4096, [here], () =>
       Promise.resolve([target]),
     );
-    expect(found?.path).toBe(target);
+    expect(found).toBe(target);
   });
 
-  it('takes a name match when no size matches, rather than refusing the drop', async () => {
-    // A file being written to as it is dragged reports a size that is already stale. Answering
-    // with the file of that name beats answering with nothing.
+  it('refuses a name match when the size differs', async () => {
     const found = await findDroppedFile('beer_50000.json', 999999, [here], () =>
       Promise.resolve([target]),
     );
-    expect(found).not.toBeNull();
+    expect(found).toBeNull();
+  });
+
+  it('refuses two matching paths even when one is in the working directory', async () => {
+    const name = 'duplicate.json';
+    const indexed = join(deep, name);
+    writeFileSync(join(here, name), 'exactly this size');
+    writeFileSync(indexed, 'exactly this size');
+    expect(
+      await findDroppedFile(name, Buffer.byteLength('exactly this size'), [here], () =>
+        Promise.resolve([indexed]),
+      ),
+    ).toBeNull();
+  });
+
+  it('uses a known directory itself for a folder drop', async () => {
+    expect(await findDroppedFile('hw2', undefined, [deep], () => Promise.resolve([]))).toBe(deep);
+    expect(await findDroppedFile('hw2', 0, [deep], () => Promise.resolve([deep]))).toBeNull();
   });
 
   it('says nothing when there is genuinely nothing of that name', async () => {

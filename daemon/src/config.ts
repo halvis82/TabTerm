@@ -50,7 +50,7 @@ export const paths = {
   get logs() {
     return join(this.state, 'logs');
   },
-  /** Copies of files dropped onto a window, so a drop can become a path. See `dropped-files.ts`. */
+  /** Private storage for the legacy file staging command. See `dropped-files.ts`. */
   get dropped() {
     return join(this.state, 'dropped');
   },

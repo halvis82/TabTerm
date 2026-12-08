@@ -1,13 +1,17 @@
-// A file dropped on the window arrives at the prompt as a path.
-//
-// Chrome hands a page the bytes and the name of a dropped file and withholds where it came from,
-// so there is no path to type. The daemon writes a copy and answers with the path of that. Without
-// any of this Chrome does its own thing with a dropped file, which is to leave the page and open
-// the file in the tab, taking the terminal off the screen to do it.
+// Exercise file metadata and explicit path drops through Chrome and an isolated companion.
 import { openTerminal, evaluate, sleep, finish, waitFor, waitUntil, type } from '../helpers.mjs';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readdirSync,
+  rmSync,
+  truncateSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { reporter } from '../cdp.mjs';
 
 const r = reporter();
@@ -67,28 +71,16 @@ await evaluate(client, drag('dragleave', false));
 await sleep(200);
 
 await evaluate(client, drag('dragenter', true));
-await sleep(150);
 await evaluate(client, drag('drop', true));
-await sleep(2500);
-
+r.ok('the overlay goes out on the drop', !(await overlayShown()), 'overlay stayed up');
 r.ok(
-  'the overlay goes out on the drop',
-  !(await overlayShown()),
-  'overlay stayed up after the drop',
+  'an unresolved file explains how to copy the original path in Finder',
+  await waitFor(client, "document.querySelector('#status')?.textContent.includes('⌘⌥C')"),
 );
-
-const screen = String(await evaluate(client, 'window.__tabterm.readScreen() ?? ""'));
-// A copied path can wrap across rows, depending on the temporary home and terminal width.
-// Read the same logical text as the existing-file check below.
-const line = screen.replace(/\n/g, '');
-// The name had a space and brackets in it, so what lands has to be quoted and rebuilt.
-r.ok('a path is staged at the prompt', /dropped\//.test(line), line.slice(-90));
 r.ok(
-  'the name is rebuilt out of characters a shell can take',
-  line.includes('my-photo-1-.png'),
-  line.slice(-90),
+  'no copy was staged at the prompt',
+  !(await evaluate(client, '(window.__tabterm.readScreen() ?? "").includes("/dropped/")')),
 );
-r.ok('and it is staged rather than run', !screen.includes('command not found'), line.slice(-90));
 
 // Dragged text pastes as text. Asked for as "why wouldn't that work".
 await evaluate(
@@ -106,7 +98,7 @@ await sleep(1200);
 const afterText = String(await evaluate(client, 'window.__tabterm.readScreen() ?? ""'));
 r.ok(
   'dragged text lands at the prompt',
-  afterText.includes('some dragged words'),
+  afterText.split('some dragged words').length === 2,
   afterText
     .split(String.fromCharCode(10))
     .filter((l) => l.trim())
@@ -148,68 +140,85 @@ r.ok(
     .slice(-1)[0] ?? '',
 );
 
-/**
- * A file that is already on this machine gives its path, and is never read.
- *
- * Reported with a 298 MB archive dragged out of Downloads: the page read all of it, encoded it,
- * and the tab lost its WebGL context and filled its terminal with parse errors. "it should just
- * paste the path to it regardless of whether it's a claude or terminal or whatever. it shouldn't
- * do anything else."
- *
- * The file here is made in the session's own directory, given a size past what a copy would ever
- * be allowed, and dropped with no bytes behind it at all: `new File([], name)` carries a name and
- * a size and nothing to read. If anything tries to read it, what reaches the prompt is not the
- * path.
- */
-{
-  /*
-   * A tab of its own, because the drops above leave a path staged at the prompt and anything
-   * typed after one is appended to it rather than run.
-   */
+const where = mkdtempSync(join(tmpdir(), 'tt-drop-'));
+try {
   const fresh = await openTerminal();
-  await waitFor(fresh.client, "document.querySelector('.launcher-input')");
-  const where = mkdtempSync(join(tmpdir(), 'tt-drop-'));
-  const name = 'a big archive.zip';
-  writeFileSync(join(where, name), 'not actually big, but really there');
-  await type(fresh.client, `cd ${JSON.stringify(where)}\r`);
-  await sleep(1500);
-
-  const huge = `(() => {
-    const dt = new DataTransfer();
-    const file = new File([], ${JSON.stringify(name)}, { type: 'application/zip' });
-    Object.defineProperty(file, 'size', { value: 298 * 1024 * 1024 });
-    dt.items.add(file);
-    window.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
-    return true;
-  })()`;
-  await evaluate(fresh.client, huge);
-
-  /*
-   * Matched without the newlines, and on the tail of the path rather than all of it.
-   *
-   * A path this long wraps across the terminal, and macOS answers the same directory as both
-   * `/var/...` and `/private/var/...`. What has to be true is that the folder it is in and the
-   * name it has both arrived, as one quoted word.
-   */
-  const wanted = `${where.split('/').pop() ?? ''}/${name}`;
-  const flat = async () =>
+  const program = fileURLToPath(new URL('../fixtures/drop-input.mjs', import.meta.url));
+  const name = "a big archive's name.zip";
+  const path = join(where, name);
+  writeFileSync(path, '');
+  truncateSync(path, 298 * 1024 * 1024);
+  mkdirSync(join(where, 'a folder'));
+  await type(fresh.client, `cd ${JSON.stringify(where)} && node ${JSON.stringify(program)}`);
+  const screen = async () =>
     String(await evaluate(fresh.client, 'window.__tabterm.readScreen() ?? ""')).replace(/\n/g, '');
-  const staged = await waitUntil(async () => (await flat()).includes(wanted), 15000);
   r.ok(
-    'a file already on this machine arrives as its own path, whatever its size',
-    staged,
-    (await flat()).slice(-160),
+    'the raw terminal program is ready',
+    await waitUntil(async () => (await screen()).includes('DROP-READY')),
   );
-  r.ok(
-    'and no copy of it was taken, which is what reading a 298 MB archive would have meant',
-    !(await flat()).includes('/dropped/'),
-    (await flat()).slice(-160),
-  );
-  r.ok(
-    'and the terminal is still a terminal',
-    (await evaluate(fresh.client, 'window.__tabterm.paneIds().length')) === 1,
-  );
-}
 
-await finish();
+  // Drive Chromium's file transfer path so File.size and directory entries come from disk.
+  const dragFiles = async (files) => {
+    const geometry = JSON.parse(
+      String(await evaluate(fresh.client, 'JSON.stringify(window.__tabterm.geometry())')),
+    );
+    const x = Math.round(geometry.left + 5 * geometry.cellWidth);
+    const y = Math.round(geometry.top + 8 * geometry.cellHeight);
+    const data = { items: [], files, dragOperationsMask: 1 };
+    for (const type of ['dragEnter', 'dragOver', 'drop']) {
+      await fresh.client.send('Input.dispatchDragEvent', { type, x, y, data });
+    }
+  };
+
+  await dragFiles([path, join(where, 'a folder')]);
+  const folder = `${where.split('/').pop()}/a folder`;
+  r.ok(
+    'a local file and folder arrive as their original paths in drop order',
+    await waitUntil(async () => (await screen()).includes(folder), 10000),
+    (await screen()).slice(-240),
+  );
+  const received = (await screen()).split('DROP-READY').at(-1);
+  const escapedName = "a big archive'\\''s name.zip";
+  r.ok(
+    'the raw program receives one shell-quoted path for the file',
+    received.split(escapedName).length === 2 &&
+      received.indexOf(escapedName) < received.indexOf(folder),
+    received.slice(-240),
+  );
+  r.ok(
+    'the raw program receives one path for the folder and no Enter or clipboard key',
+    received.split(folder).length === 2 && !/ENTER|CLIPBOARD|\/dropped\//.test(received),
+    received.slice(-240),
+  );
+
+  const uri = 'file:///tmp/a%20path.txt';
+  await evaluate(
+    fresh.client,
+    `(() => {
+    const data = new DataTransfer();
+    data.items.add(new File([], 'a path.txt'));
+    data.setData('text/plain', 'a path.txt');
+    data.setData('text/uri-list', ${JSON.stringify(uri)});
+    window.dispatchEvent(new DragEvent('drop', { dataTransfer: data, bubbles: true, cancelable: true }));
+    return true;
+  })()`,
+  );
+  const explicit = "'/tmp/a path.txt'";
+  r.ok(
+    'a drag carrying a path and a file stages the supplied path once',
+    await waitUntil(async () => (await screen()).includes(explicit)),
+    (await screen()).slice(-240),
+  );
+  r.ok('the supplied path was sent only once', (await screen()).split(explicit).length === 2);
+  const home = process.env.TT_DAEMON_HOME;
+  if (!home) throw new Error('run this suite with the isolated browser harness');
+  const dropped = join(home, '.local', 'state', 'tabterm', 'dropped');
+  r.ok(
+    'the isolated daemon created no copies',
+    !existsSync(dropped) || readdirSync(dropped).length === 0,
+  );
+} finally {
+  await finish();
+  rmSync(where, { recursive: true, force: true });
+}
 r.done();

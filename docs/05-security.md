@@ -165,25 +165,22 @@ restore does not re-ask about something already answered.
 
 ### Files dropped on the window
 
-A file dragged onto a TabTerm window becomes a path at the prompt. The path is not in the drag:
-Chrome hands a page the bytes and the name of a dropped file and withholds where it came from, on
-purpose. So the bytes go to the daemon, the daemon writes a copy under `~/.local/state/tabterm/
-dropped/`, and the path of the copy is what is staged.
-
-Everything about the drop is attacker-controlled in the same way terminal output is, because a
-webpage can start a drag and a file can be named anything a filesystem allows.
+The extension sends metadata to the companion when a Finder drop needs a path lookup. It never
+reads file contents, copies the file or accesses the system clipboard as part of a drop. The
+companion uses file type and size to filter the metadata matches. It rejects ambiguous matches
+and sends the original path back only to the requesting tab.
 
 | Guard | Why |
 |---|---|
-| The name is rebuilt, not cleaned | Only the last segment survives, and only characters on an allow list. A separator, a control character, or a leading dot cannot come through, so nothing written can land outside that directory |
-| A name that survives to nothing becomes `dropped-file` | An empty name is a directory write |
-| Prefixed with the time and a random salt | Two drops of the same name never collide, and one drop cannot overwrite another |
-| Written `0600` | A dropped file is as private as anything else a terminal touches |
-| 8 MB per file, 8 files per drop | A frame is capped at 16 MB and base64 costs a third on top. A drop is not a file transfer |
-| Copies older than seven days are swept on the next drop | Nothing has to remember to tidy up |
-| The path is shell-quoted, with a trailing space and never a newline | The same rule as everything else staged at a prompt. This is the whole difference between staging and running |
-| A drop into a text field is left to the field | The window takes drops so a file can be let go anywhere, and a field that already takes drops is the better target. Both running put the same text at a prompt nobody could see |
-| Nothing is staged into a pane that is not on screen | Text put into a hidden pane waits there to be carried along by whatever is typed next |
+| Eight entries per drop and a bounded Spotlight query | A drop cannot flood the prompt or start an unbounded filesystem search |
+| Absolute paths must contain no terminal control characters | A control character in a filename could become a key press |
+| The path is shell-quoted and ends with a space | The program receives staged text without Enter |
+| A drop into a text field is left to that field | Handling it twice can put text in a hidden prompt |
+| The original session must still be visible when the answer arrives | A delayed result must stay with its own session |
+
+The companion retains the legacy `stage-file` command for older extensions during upgrades.
+Its private copies use sanitized names, unique prefixes and mode `0600`, with an 8 MB file limit.
+The current extension uses the path lookup protocol for Finder drops.
 
 **Detected local servers are offered, not opened.** A process binding a port is not a request
 for a browser tab. The offer appears in the tab that started it and fades on its own; accepting

@@ -1,27 +1,5 @@
-/**
- * Dropping a file onto a TabTerm window.
- *
- * A native terminal is handed the path of a dragged file and types it. A web page is not: Chrome
- * gives the page the bytes and the name and withholds where the file came from, on purpose. So the
- * copy the daemon writes is the path, and this half decides what a drag means and what lands at
- * the prompt.
- *
- * Kept apart from the page so both decisions can be tested without a browser.
- */
-
 /** As many as one drop may carry, so a folder emptied onto the window cannot flood a prompt. */
 export const MAX_DROPPED_FILES = 8;
-
-/**
- * The largest file a drop will read, which has to be known here rather than only in the daemon.
- *
- * A dropped file has no path a browser will hand over, so taking one means copying it, and the
- * daemon has always refused a copy past this size. It refused it after the page had read the whole
- * file into memory and encoded it: a 298 MB archive became a 398 MB string in a tab that then lost
- * its WebGL context and filled its terminal with parse errors. The number is the same one the
- * daemon enforces; this is the side that must not do the work first.
- */
-export const MAX_DROP_BYTES = 8 * 1024 * 1024;
 
 /**
  * Whether a drag is carrying files, as opposed to text or a link or nothing at all.
@@ -77,7 +55,7 @@ export function hasItsOwnDropTarget(
 
 /** What the window says letting go will do. */
 export const DROP_LABEL: Record<Carried, string> = {
-  files: 'Drop to add the file',
+  files: 'Drop to paste the path',
   text: 'Drop to put the text at the prompt',
 };
 
@@ -129,4 +107,32 @@ export function droppedText(raw: string): string | null {
     .replace(CONTROL, '')
     .trim();
   return cleaned === '' ? null : cleaned.slice(0, 4000);
+}
+
+/** Paths containing terminal control characters cannot be staged as literal bytes. */
+export function safeDroppedPath(path: string): boolean {
+  // eslint-disable-next-line no-control-regex
+  return path.length <= 4096 && path.startsWith('/') && !/[\u0000-\u001f\u007f-\u009f]/u.test(path);
+}
+
+/** A source that explicitly supplies file URLs can give us the actual path. */
+export function filePathsFromDrop(raw: string): string[] | null {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('#'));
+  if (lines.length === 0) return null;
+  const paths: string[] = [];
+  for (const line of lines) {
+    try {
+      const url = new URL(line);
+      if (url.protocol !== 'file:' || url.host || url.search || url.hash) return null;
+      const path = decodeURIComponent(url.pathname);
+      if (!safeDroppedPath(path)) return null;
+      paths.push(path);
+    } catch {
+      return null;
+    }
+  }
+  return paths;
 }

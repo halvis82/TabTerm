@@ -561,24 +561,13 @@ export type ClientMessage =
    */
   | { t: 'resync-pane'; sessionId: string }
   | { t: 'resolve-paths'; sessionId: string; candidates: readonly string[] }
-  /**
-   * Where a dropped file actually lives, asked before anything is copied.
-   *
-   * A browser will not give a dropped file's path, so taking one meant reading it and writing a
-   * copy. That is the wrong shape for what was asked: "it should just paste the path to it
-   * regardless... it shouldn't do anything else". The daemon can look: a name in the session's own
-   * directory, in the usual places a file comes from, or in a folder this machine is known to work
-   * in is almost always the file that was dragged, and finding it costs a `stat` rather than three
-   * hundred megabytes.
-   */
+  /** Look up an original local path using the metadata exposed by a file drop. */
   | {
       t: 'find-dropped';
       sessionId: string;
-      /**
-       * The size as the drag reports it, which is what tells two files of one name apart.
-       *
-       * Absent for a folder, which has no size worth comparing.
-       */
+      /** Echoed by companions that advertise path-only lookup. */
+      requestId?: string;
+      /** A directory has no reported size. */
       names: readonly { name: string; size?: number }[];
     }
   | {
@@ -1061,7 +1050,12 @@ export type ServerMessage =
       hostInstance: string | null;
       sessionCount: number;
     }
-  | { t: 'auth-ok'; serverVersion: string; sessionCount: number }
+  | {
+      t: 'auth-ok';
+      serverVersion: string;
+      sessionCount: number;
+      dropPathLookup?: true;
+    }
   | { t: 'auth-fail'; code: ServerErrorCode }
   | { t: 'session-created'; sessionId: string; streamId: number; pid: number; workspaceId: string }
   /**
@@ -1165,6 +1159,7 @@ export type ServerMessage =
   | {
       t: 'dropped-found';
       sessionId: string;
+      requestId?: string;
       found: readonly { name: string; path: string }[];
     }
   | { t: 'launcher-state'; state: LauncherState }
