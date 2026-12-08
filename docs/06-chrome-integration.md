@@ -1571,8 +1571,8 @@ also applies to images and to terminal programs such as Codex.
 
 Chrome exposes a Finder drop's name and file size but withholds the absolute pathname. When the
 drag source supplies local file URLs as text, TabTerm uses those directly. Otherwise the companion
-searches the terminal's working directory, common folders, recent directories and Spotlight. It
-accepts one matching path based on name, type and size. A lookup can miss a file outside those
+refreshes the terminal's working directory, then searches it, common folders, recent directories
+and Spotlight. It accepts one matching path based on name, type and size. A lookup can miss a file outside those
 locations and the index, or find multiple matches. In either case there is a Finder shortcut in
 the notice: select the item, press Command-Option-C to copy its pathname, and paste it into the
 terminal. See [Chrome's absolute-path limitation](10-limitations.md#05-absolute-filesystem-path-from-a-finder-drag).

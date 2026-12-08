@@ -54,7 +54,7 @@ import {
   type ClipboardBackup,
 } from './dropped-files.js';
 import { openPath, resolvePaths } from './paths.js';
-import { processCwd } from './process-cwd.js';
+import { forgetCwd, processCwd } from './process-cwd.js';
 import type { LauncherData } from './launcher-data.js';
 import {
   findProjectConfig,
@@ -1960,6 +1960,8 @@ export class DaemonServer {
           return;
         }
         void (async () => {
+          // The echoed command can cache the old cwd just before a cd completes.
+          forgetCwd(session.pid);
           const cwd = await this.#liveCwd(session);
           const places = droppedFileSearchPath(
             cwd,

@@ -149,7 +149,17 @@ try {
   writeFileSync(path, '');
   truncateSync(path, 298 * 1024 * 1024);
   mkdirSync(join(where, 'a folder'));
-  await type(fresh.client, `cd ${JSON.stringify(where)} && node ${JSON.stringify(program)}`);
+  const command = `cd ${JSON.stringify(where)} && node ${JSON.stringify(program)}`;
+  await type(fresh.client, command, { submit: false });
+  // Scanning the echoed pathname can cache the shell's cwd before the command changes it.
+  r.ok(
+    'the daemon has resolved a path while the shell is still in its old directory',
+    await waitFor(
+      fresh.client,
+      `window.__tabterm.resolvedPaths().some(({ candidate, exists }) => candidate === ${JSON.stringify(where)} && exists)`,
+    ),
+  );
+  await type(fresh.client, '');
   const screen = async () =>
     String(await evaluate(fresh.client, 'window.__tabterm.readScreen() ?? ""')).replace(/\n/g, '');
   r.ok(

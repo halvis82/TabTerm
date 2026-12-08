@@ -3901,7 +3901,7 @@ function takeDroppedFiles(
   const timer = window.setTimeout(() => {
     droppedWaiting.delete(requestId);
     droppedPathUnavailable();
-  }, 5000);
+  }, 8000);
   droppedWaiting.set(requestId, { sessionId, count, timer });
   if (count < names.length) {
     setStatus(`Looking up the first ${String(MAX_DROPPED_FILES)} paths`, 'warn');
