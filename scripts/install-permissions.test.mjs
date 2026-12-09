@@ -29,3 +29,55 @@ printf 'continued:%s' "$HAD_FDA"
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+it.each([false, true])(
+  'preserves an installed signed bundle when explicit replacement is %s',
+  (replace) => {
+    const root = mkdtempSync(join(tmpdir(), 'tabterm-signing-'));
+    try {
+      const script = join(root, 'probe.sh');
+      const helper = new URL('./install-app.sh', import.meta.url).pathname;
+      writeFileSync(
+        script,
+        `set -euo pipefail
+root="$1"
+LIBEXEC="$root/installed"
+STATE="$root/state"
+REPO="$root/source"
+APP="$LIBEXEC/TabTerm.app"
+LAUNCH_NODE="$APP/Contents/MacOS/node"
+APP_STAGE=""
+IDENTITY_BEFORE='original requirement'
+TABTERM_COMPANION_UPDATE=1
+mkdir -p "$(dirname "$LAUNCH_NODE")" "$REPO/dist/TabTerm.app"
+printf '#!/bin/sh\\nexit 0\\n' > "$LAUNCH_NODE"
+chmod +x "$LAUNCH_NODE"
+printf '%s' original > "$APP/signature"
+codesign() {
+  case "$1" in
+    --verify) return 0 ;;
+    --force) printf 'signing attempted\\n'; return 1 ;;
+  esac
+}
+xattr() { return 0; }
+source "$2"
+${replace ? 'TABTERM_SIGN_IDENTITY=missing-certificate' : ''}
+prepare_app_bundle
+printf 'preserved\\n'
+`,
+      );
+      if (replace) {
+        expect(() => execFileSync('/bin/bash', [script, root, helper], { stdio: 'pipe' })).toThrow(
+          /TabTerm signing failed/,
+        );
+      } else {
+        expect(execFileSync('/bin/bash', [script, root, helper], { encoding: 'utf8' })).toMatch(
+          /kept the verified TabTerm app.*\npreserved/,
+        );
+      }
+      expect(readFileSync(join(root, 'installed/TabTerm.app/signature'), 'utf8')).toBe('original');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);

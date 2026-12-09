@@ -65,8 +65,10 @@ Terminal-host code on disk may be updated, but a running compatible host keeps i
 until it exits normally. A host change that cannot coexist with an old host must increment its
 compatibility identifier and use manual setup. The updater never offers to close sessions for you.
 
-The per-user installation requires no sudo. Updates may change the ad-hoc app signature and require
-re-granting optional Full Disk Access. The updater cannot grant macOS privacy permissions.
+The per-user installation requires no sudo. Compatible updates keep the verified runtime app in
+place, preserving the identity macOS associates with Full Disk Access. A replacement that cannot
+satisfy the existing signing requirement stops the update. Signing with a new identity requires
+a new grant in macOS System Settings.
 
 ## Staging, activation and recovery
 

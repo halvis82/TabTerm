@@ -488,10 +488,9 @@ notice in the corner of every tab with a way to Settings and a cross. Dismissing
 the concern's fingerprint, so the same situation stays quiet and a changed one is said again, and
 a notice dismissed in one tab goes from every other tab at once.
 
-System Settings can show TabTerm switched on while the grant is not in effect. The bundle is
-signed ad hoc, so every install gives it a new signature, and the old entry stays listed without
-applying (see `13-packaging.md`). So the notice says "not in effect" rather than "not granted",
-and its detail says why the switch can be misleading.
+System Settings can show TabTerm switched on after its signing identity changes. The old entry
+can stay listed even though its signature requirement no longer matches (see `13-packaging.md`).
+The installer preserves a verified app across routine companion updates.
 
 TabTerm having the grant is not the same as its terminals having it, so that is checked too: once
 a minute the daemon has the terminal host start zsh exactly as it starts a tab's, and zsh opens the

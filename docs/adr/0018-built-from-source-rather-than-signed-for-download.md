@@ -63,3 +63,11 @@ login keychain, including a self-made one, gives a requirement that names the ce
 of the contents. `install.sh` now offers to sign with one when the keychain has it and remembers the
 answer. Without one, everything above still holds. See `13-packaging.md`.
 
+
+## Amendment, 2026-12-08
+
+Routine companion updates retain the verified installed app, including an ad hoc app, because
+the runtime bundle is separate from the daemon payload. A required replacement is signed and
+verified in staging. When no signer change was requested, a replacement must satisfy the
+installed signing requirement. Renewal of a self-signed leaf certificate still changes that
+requirement and requires a new Full Disk Access grant.

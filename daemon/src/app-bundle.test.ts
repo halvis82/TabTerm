@@ -193,8 +193,10 @@ describe.skipIf(!onMac)('the identity survives the machine changing underneath i
 describe('the installer launches the daemon through the bundle', () => {
   const install = readFileSync(join(ROOT, 'scripts', 'install.sh'), 'utf8');
 
+  const appInstaller = readFileSync(join(ROOT, 'scripts', 'install-app.sh'), 'utf8');
+
   it('builds the bundle and points launchd at the binary inside it', () => {
-    expect(install).toContain('build-app-bundle.mjs');
+    expect(appInstaller).toContain('build-app-bundle.mjs');
     expect(install).toContain('$APP/Contents/MacOS/node');
     expect(install).toContain('LAUNCH_NODE');
   });
@@ -202,7 +204,7 @@ describe('the installer launches the daemon through the bundle', () => {
   it('hands the installed runtime to the build, so an update keeps the approval', () => {
     // Without this the build has nothing to keep on a fresh clone or after a clean, and copies
     // in today's node, which moves the signature the privacy decision is attached to.
-    expect(install).toContain('--adopt-runtime');
+    expect(appInstaller).toContain('--adopt-runtime');
   });
 
   it('substitutes that runtime into the launchd definition, not the bare one', () => {
@@ -246,15 +248,14 @@ describe('the installer launches the daemon through the bundle', () => {
      * permission on every agent launch. Observed from a transient failure on a machine whose
      * installed bundle was perfectly good.
      */
-    expect(install).toContain('keeping the one already installed');
-    // And the branch is guarded by actually running it, not by the directory existing.
-    expect(install).toMatch(/elif "\$APP\/Contents\/MacOS\/node" -e/);
+    expect(appInstaller).toContain('kept the verified TabTerm app');
+    expect(appInstaller).toContain('"$LAUNCH_NODE" -e');
   });
 
   it('falls back rather than failing to install, and says what that costs', () => {
     // A machine where the bundle cannot be built still gets a working TabTerm. It gets the old
     // prompts too, and is told so rather than left to discover it.
-    expect(install).toContain('falling back to $NODE');
-    expect(install).toMatch(/privacy prompts will say/);
+    expect(appInstaller).toContain('falling back to $NODE');
+    expect(appInstaller).toMatch(/privacy prompts will say/);
   });
 });

@@ -104,27 +104,23 @@ of the hash. **There will not be one:** TabTerm is distributed as source and bui
 it runs on, and a certificate needs a paid Apple Developer account for a project whose install path
 is already a `git clone`. See `adr/0018`.
 
-**Any code-signing certificate in the login keychain fixes it too, including a self-made one.**
-Signed with one, the requirement becomes `identifier "com.tabterm.daemon" and certificate leaf =
-H"..."`, which names the certificate rather than the contents and stays the same across rebuilds,
-so the grant survives every update. Gatekeeper does not care, since a locally built bundle is never
-assessed. When the keychain has such a certificate, `install.sh` offers once, with a terminal, to
-sign with it, and remembers the answer in `~/.local/state/tabterm/sign-identity` so later installs
-and the updater sign the same way without asking. `TABTERM_SIGN_IDENTITY` overrides it, and `-`
-means ad hoc. A certificate that has gone from the keychain, or a signing that fails, falls back to
-ad hoc with a warning rather than failing the install. Switching from ad hoc to a certificate is a
-change of requirement, so the grant has to be added once more after that first install, and then
-never again.
+**A local certificate can give rebuilt bundles the same signing requirement.** macOS normally
+binds a locally signed bundle to its identifier and the exact certificate. The installer remembers
+the selected signing identity in `~/.local/state/tabterm/sign-identity`.
+`TABTERM_SIGN_IDENTITY` explicitly selects a signer and replaces the bundle. Use `-` to select
+ad hoc signing. A renewed self-signed certificate is a new identity, even if it has the same name.
+After switching to it, grant Full Disk Access to the new bundle in System Settings.
 
-**The bundle is cleared of extended attributes before it is signed.** `codesign` refuses a bundle
-carrying them ("resource fork, Finder information, or similar detritus not allowed"), and a
-checkout in a folder iCloud syncs, such as Documents, gets iCloud's own on every file it builds. So
-signing with the certificate failed, fell back to ad hoc, and the one install signed that way
-changed the requirement, which cost the grant. `install.sh` runs `xattr -cr` on the copied bundle
-first.
+Routine installs and compatible companion updates keep the verified installed app in place.
+The app contains the runtime and icon. Updated daemon and terminal-host code lives beside it.
+If the app needs replacement, the installer signs a staged copy and checks its runtime before
+changing the installation. Without an explicit signer change it also checks the original signing
+requirement. A signing failure stops the install and leaves the existing app in place.
 
-Without a certificate, any change to the bundle's contents costs the grant, permanently rather
-than until something arrives. That is affordable because the grant is optional: it exists only so an agent probing
+A replacement bundle is cleared of extended attributes before it is signed. A checkout in a
+folder synced by iCloud can add extended attributes that cause `codesign` to fail.
+
+For an ad hoc bundle, replacing it with different contents can cost the grant. That is affordable because the grant is optional: it exists only so an agent probing
 another application's data directory does not produce a prompt in TabTerm's name, and refusing that
 prompt costs nothing but the agent's organization plugins.
 

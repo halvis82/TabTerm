@@ -47,6 +47,19 @@ if ! NODE="$(pick_node)"; then
 fi
 echo "  node:    $NODE ($("$NODE" -v))"
 
+APP="$LIBEXEC/TabTerm.app"
+IDENTITY_BEFORE=$(codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p' | head -1 || true)
+APP_STAGE=""
+LAUNCH_NODE="$APP/Contents/MacOS/node"
+source "$REPO/scripts/install-app.sh"
+if [ "${TABTERM_COMPANION_UPDATE:-0}" != 1 ]; then
+  npm --prefix "$REPO" run build >/dev/null
+fi
+echo "  built daemon and extension"
+
+
+prepare_app_bundle
+
 echo "TabTerm install"
 mkdir -p "$STATE/scrollback" "$STATE/logs" "$CONFIG"
 chmod 700 "$STATE" "$CONFIG"
@@ -88,11 +101,6 @@ fi
 mkdir -p "$HOME/.local/share/tabterm"
 cp "$REPO/shell/tabterm-integration.zsh" "$HOME/.local/share/tabterm/"
 echo "  shell integration staged (not sourced automatically)"
-
-if [ "${TABTERM_COMPANION_UPDATE:-0}" != 1 ]; then
-  npm --prefix "$REPO" run build >/dev/null
-fi
-echo "  built daemon and extension"
 
 # The daemon runs from ~/.local/libexec too, for the same TCC reason as the native host:
 # a LaunchAgent cannot reliably execute code living under ~/Documents.
@@ -140,117 +148,10 @@ else
   echo "  WARNING: could not build the device approval helper, new devices are approved in a dialog"
 fi
 
-# The daemon is launched through an app bundle, and the reason is privacy prompts.
-#
-# macOS attaches a privacy decision to the process's executable image. Launching Homebrew's node
-# directly makes every prompt read "node" and records the decision against a bare path with no
-# code requirement, which macOS does not honor next time: the prompt came back on every single
-# launch of an agent. Inside a bundle the same decision attaches to com.tabterm.daemon and
-# persists, which is why iTerm and VS Code are asked once and never again.
-#
-# The bundle carries its own copy of node, 68 KB, because a shell script cannot hold an identity:
-# a script's executable image is the interpreter, and a launcher that execs node replaces the
-# image with one outside the bundle. Only a real executable living inside it works.
-#
-# Everything else stays where it was. The daemon file, the PTY host and node_modules are still
-# read from $LIBEXEC, because the daemon finds the host beside itself and moving it would replace
-# the running host and end every terminal on the machine.
-#
-# The bundle keeps the runtime it was built with rather than taking today's, because the privacy
-# decision is attached to that binary's signature: recopying node on every install would throw the
-# decision away after an unrelated "brew upgrade", and the person would be asked again with
-# nothing on screen to explain why. The already installed bundle is handed over for that reason.
-# It is the copy macOS remembers, and dist/ is a build directory that a clean wipes.
-APP="$LIBEXEC/TabTerm.app"
-
-# What the bundle's signature was before this install, so a change to it can be noticed rather
-# than discovered later by a prompt nobody expected. See the check further down.
-#
-# The `|| true` is the whole of a first install working. There is no bundle yet on a machine that
-# has never had TabTerm, so `codesign` exits non-zero, `pipefail` hands that status to the
-# assignment, and `set -e` ends the install here: after the daemon is staged and the native host is
-# registered, and before the app bundle, the LaunchAgent and the daemon that the LaunchAgent starts.
-# A new install therefore left a browser with an extension and nothing to connect to, and it was
-# invisible to everyone who already had a bundle from an earlier install, which is everyone who had
-# ever run this. Not having a signature to compare against is the ordinary first case, not a fault.
-#
-# Compared as the designated requirement rather than the hash, because that is what the privacy
-# system holds the grant against. Ad hoc, the requirement is the hash. With a certificate it names
-# the identifier and the certificate, and stays the same while the contents change.
-IDENTITY_BEFORE=$(codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p' | head -1 || true)
-
-# What to sign the bundle with. Ad hoc by default, which costs Full Disk Access at every change to
-# the bundle (see docs/13-packaging.md). A code-signing certificate in the login keychain, even a
-# self-made one, keeps it: the grant then names the certificate rather than the contents.
-#
-# Asked once, with a terminal, and remembered, so the updater and later installs sign the same way
-# without asking. TABTERM_SIGN_IDENTITY overrides it, and "-" means ad hoc.
-SIGN_CHOICE="$STATE/sign-identity"
-if [ -n "${TABTERM_SIGN_IDENTITY:-}" ]; then
-  SIGN_WITH="$TABTERM_SIGN_IDENTITY"
-elif [ -s "$SIGN_CHOICE" ]; then
-  SIGN_WITH=$(head -1 "$SIGN_CHOICE")
-else
-  SIGN_WITH="-"
-  CANDIDATE=$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/^ *[0-9]*) [0-9A-F]* "\(.*\)"$/\1/p' | head -1 || true)
-  if [ -n "$CANDIDATE" ] && [ -t 0 ]; then
-    echo
-    echo "  Your keychain has a code-signing certificate: $CANDIDATE"
-    echo "  Signing TabTerm with it keeps Full Disk Access across updates. Without it, every"
-    echo "  update makes macOS forget the grant."
-    printf "  Sign TabTerm with it? [y/N] "
-    read -r reply
-    case "$reply" in [yY]*) SIGN_WITH="$CANDIDATE" ;; esac
-    mkdir -p "$STATE"
-    printf '%s\n' "$SIGN_WITH" > "$SIGN_CHOICE"
-  fi
-fi
-if [ "$SIGN_WITH" != "-" ] &&
-   ! security find-identity -v -p codesigning 2>/dev/null | grep -qF "\"$SIGN_WITH\""; then
-  echo "  WARNING: the signing certificate \"$SIGN_WITH\" is not in the keychain, signing ad hoc"
-  SIGN_WITH="-"
-fi
-
-if { [ "${TABTERM_COMPANION_UPDATE:-0}" = 1 ] || TABTERM_NODE="$NODE" "$NODE" "$REPO/scripts/build-app-bundle.mjs" \
-     --adopt-runtime "$APP/Contents/MacOS/node" >/dev/null 2>&1; } &&
-   [ -x "$REPO/dist/TabTerm.app/Contents/MacOS/node" ]; then
-  rm -rf "$APP"
-  cp -R "$REPO/dist/TabTerm.app" "$APP"
-  # Extended attributes refuse a signature ("resource fork, Finder information, or similar
-  # detritus not allowed"). A checkout in a folder iCloud syncs puts its own on every file, so the
-  # copy is cleared of them before it is signed. Without this, signing with the certificate failed
-  # and fell back to ad hoc, and macOS forgot the Full Disk Access grant.
-  xattr -cr "$APP" 2>/dev/null || true
-  # The copy loses nothing, but a signature checked by path wants re-sealing where it now lives.
-  if [ "$SIGN_WITH" != "-" ] &&
-     codesign --force --deep --sign "$SIGN_WITH" --identifier com.tabterm.daemon "$APP" >/dev/null 2>&1; then
-    echo "  signed with: $SIGN_WITH (Full Disk Access survives updates)"
-  else
-    [ "$SIGN_WITH" != "-" ] && echo "  WARNING: signing with \"$SIGN_WITH\" failed, signing ad hoc"
-    codesign --force --deep --sign - --identifier com.tabterm.daemon "$APP" >/dev/null 2>&1 || true
-  fi
-  if "$APP/Contents/MacOS/node" -e "require('node:sqlite')" >/dev/null 2>&1; then
-    LAUNCH_NODE="$APP/Contents/MacOS/node"
-    echo "  privacy identity: com.tabterm.daemon (prompts say TabTerm, and are asked once)"
-  else
-    LAUNCH_NODE="$NODE"
-    echo "  WARNING: the bundled runtime does not run here, falling back to $NODE"
-    echo "           privacy prompts will say \"node\" and may repeat"
-  fi
-elif "$APP/Contents/MacOS/node" -e "require('node:sqlite')" >/dev/null 2>&1; then
-  # The build failed, and there is already a working bundle here from a previous install.
-  #
-  # Keep it. A failed build is a reason to leave the identity alone, not a reason to throw it
-  # away: falling back to the bare interpreter here silently undoes the thing the bundle exists
-  # for, and the only sign is one line in a long install. It happened, from a transient failure,
-  # and the symptom is macOS asking for permission on every agent launch again days later.
-  LAUNCH_NODE="$APP/Contents/MacOS/node"
-  echo "  WARNING: could not rebuild the app bundle, keeping the one already installed"
-  echo "           privacy identity is unchanged: com.tabterm.daemon"
-else
-  LAUNCH_NODE="$NODE"
-  echo "  WARNING: could not build the app bundle, falling back to $NODE"
-  echo "           privacy prompts will say \"node\" and may repeat"
+if [ -n "$APP_STAGE" ]; then
+  # Keep a rollback copy until the verified replacement occupies the app's usual path.
+  if [ -d "$APP" ]; then mv "$APP" "$APP_STAGE/previous.app"; fi
+  mv "$APP_STAGE/TabTerm.app" "$APP"
 fi
 
 PLIST="$HOME/Library/LaunchAgents/com.tabterm.daemon.plist"
@@ -372,18 +273,9 @@ STALE
 fi
 
 # ---------------------------------------------------------------------------------------------
-# An update that changes the bundle costs the Full Disk Access grant, silently.
-#
-# The bundle is signed ad hoc, so its signature is a hash of its own contents and any change to
-# them is a different app as far as the privacy system is concerned. Folder decisions are keyed by
-# identifier and survive; Full Disk Access is recorded against the signature and does not. It was
-# an icon that did it the first time, and the way anyone found out was an agent asking for
-# permission on every launch a day later.
-#
-# Signing with a certificate prevents it, and the choice above offers that when the keychain has
-# one. Without one, what this can do is say so at the moment it happens, while the person is still
-# looking at an install.
-IDENTITY_AFTER=$(codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p' | head -1)
+# Routine updates leave the app in place. An explicit change of signer can invalidate a grant
+# that macOS still lists, so report a changed designated requirement after replacement.
+IDENTITY_AFTER=$(codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => //p' | head -1 || true)
 if [ -n "$IDENTITY_BEFORE" ] && [ -n "$IDENTITY_AFTER" ] && [ "$IDENTITY_BEFORE" != "$IDENTITY_AFTER" ]; then
   # Only worth saying to somebody who had the grant. Reading the system database needs that same
   # access, so an empty answer means "cannot tell" and stays quiet rather than guessing.
@@ -393,10 +285,8 @@ if [ -n "$IDENTITY_BEFORE" ] && [ -n "$IDENTITY_AFTER" ] && [ "$IDENTITY_BEFORE"
     cat <<GRANT
 
   NOTE  this update changed the app, so Full Disk Access no longer applies to it.
-        macOS records that grant against the signature, and the signature is a hash of
-        the bundle's contents, so any change to them makes it a different app. The entry
-        stays listed while no longer applying, which is why adding it again does nothing
-        until the old one is removed.
+        macOS associates that grant with the previous signing identity. The old entry
+        can stay listed until it is removed.
 
         To restore it:
           System Settings > Privacy & Security > Full Disk Access
