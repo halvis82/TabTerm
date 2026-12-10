@@ -38,6 +38,11 @@ numbers.
 **Chrome discards background tabs under memory pressure.** The renderer is destroyed. The tab
 remains in the strip with its title and favicon **frozen at discard time**. The socket is gone.
 
+When a terminal tab becomes visible, its data connection checks for a reply from the daemon.
+A socket that stays open without answering is closed and the page reattaches to the existing
+workspace. Typing on return waits briefly for that confirmation. It goes to the same session
+after recovery, and the page shows a notice if the short wait runs out.
+
 | Class | Host | Carries |
 |---|---|---|
 | **Control** | Offscreen document, one per profile | Session state, notification triggers, daemon-initiated tab actions |

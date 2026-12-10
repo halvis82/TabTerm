@@ -1,7 +1,8 @@
 import { readdir, stat } from 'node:fs/promises';
 import { agentHome } from './config.js';
-import { join } from 'node:path';
-import { readHead } from './file-slice.js';
+import { basename, dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { readHead, readTail } from './file-slice.js';
 import { debug } from './log.js';
 
 /**
@@ -35,6 +36,70 @@ const DEFAULT_STORE = join(agentHome, '.codex', 'sessions');
 
 /** Enough for the meta record and the first turn or two. These files reach megabytes. */
 const HEAD_BYTES = 96 * 1024;
+const SUMMARY_BYTES = 256 * 1024;
+const INDEX_BYTES = 512 * 1024;
+
+function label(text: unknown, id: string): string | undefined {
+  if (typeof text !== 'string') return undefined;
+  const clean = text.replace(/\s+/g, ' ').trim();
+  return clean && clean !== id ? clean.slice(0, 100) : undefined;
+}
+
+function records(text: string): Record<string, unknown>[] {
+  const out: Record<string, unknown>[] = [];
+  for (const line of text.split('\n')) {
+    if (!line.startsWith('{')) continue;
+    try {
+      const value: unknown = JSON.parse(line);
+      if (value && typeof value === 'object') out.push(value as Record<string, unknown>);
+    } catch {
+      // An append can be incomplete when the launcher reads it.
+    }
+  }
+  return out;
+}
+
+/** The append-only name index can be newer than the title in the state database. */
+async function indexedTitles(home: string): Promise<Map<string, string>> {
+  const titles = new Map<string, string>();
+  try {
+    for (const row of records(await readTail(join(home, 'session_index.jsonl'), INDEX_BYTES))) {
+      const id = row['id'];
+      if (typeof id !== 'string') continue;
+      const title = label(row['thread_name'], id);
+      if (title) titles.set(id, title);
+    }
+  } catch {
+    // Older Codex stores can be missing the index.
+  }
+  return titles;
+}
+
+async function addStateTitles(
+  home: string,
+  wanted: readonly string[],
+  titles: Map<string, string>,
+): Promise<void> {
+  if (wanted.length === 0) return;
+  try {
+    const latest = (await readdir(home))
+      .filter((name) => /^state_\d+\.sqlite$/.test(name))
+      .sort((a, b) => Number(b.split(/[_.]/)[1]) - Number(a.split(/[_.]/)[1]))[0];
+    if (!latest) return;
+    const db = new DatabaseSync(join(home, latest), { readOnly: true });
+    try {
+      const lookup = db.prepare('SELECT substr(title, 1, 2048) AS title FROM threads WHERE id = ?');
+      for (const id of wanted) {
+        const title = label(lookup.get(id)?.['title'], id);
+        if (title) titles.set(id, title);
+      }
+    } finally {
+      db.close();
+    }
+  } catch {
+    // A missing or incompatible state database still leaves the rollout preview.
+  }
+}
 
 /**
  * Rollout files, newest first, without walking the whole tree.
@@ -113,31 +178,31 @@ function metaFrom(head: string): { sessionId: string; cwd: string } | null {
  * opens with a tag, which is context rather than a request. Both are long and neither says
  * anything about what the session was for.
  */
-function summaryFrom(head: string): string | null {
-  for (const line of head.split('\n')) {
-    if (!line.startsWith('{')) continue;
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const payload = (parsed as Record<string, unknown>)['payload'];
+function summaryFrom(head: string, id: string): string | undefined {
+  for (const record of records(head)) {
+    const payload = record['payload'];
     if (typeof payload !== 'object' || payload === null) continue;
     const message = payload as Record<string, unknown>;
+    if (message['type'] === 'user_message') {
+      const text = message['message'];
+      if (typeof text !== 'string') continue;
+      const summary = label(
+        text.replace(/^\s*<environment_context>[\s\S]*?<\/environment_context>\s*/u, ''),
+        id,
+      );
+      if (summary && !summary.startsWith('<')) return summary;
+      continue;
+    }
     if (message['type'] !== 'message' || message['role'] !== 'user') continue;
     const content = message['content'];
     if (!Array.isArray(content)) continue;
     for (const part of content) {
       if (typeof part !== 'object' || part === null) continue;
-      const text = (part as Record<string, unknown>)['text'];
-      if (typeof text !== 'string') continue;
-      const trimmed = text.trim();
-      if (trimmed === '' || trimmed.startsWith('<') || trimmed.startsWith('#')) continue;
-      return trimmed.replace(/\s+/g, ' ').slice(0, 100);
+      const summary = label((part as Record<string, unknown>)['text'], id);
+      if (summary && !summary.startsWith('<') && !summary.startsWith('#')) return summary;
     }
   }
-  return null;
+  return undefined;
 }
 
 /** Codex sessions that could be resumed, newest first. Never throws. */
@@ -185,9 +250,27 @@ export async function listCodexResumable(options?: {
       // path cannot be worked out again from what a row shows.
       path: file.path,
     };
-    const summary = summaryFrom(head);
-    if (summary) session.summary = summary;
     out.push(session);
+  }
+
+  const home = dirname(store);
+  const titles = await indexedTitles(home);
+  await addStateTitles(
+    home,
+    out.map(({ sessionId }) => sessionId).filter((id) => !titles.has(id)),
+    titles,
+  );
+  for (const session of out) {
+    const { sessionId, path, cwd } = session;
+    let summary = titles.get(sessionId);
+    if (!summary && path) {
+      try {
+        summary = summaryFrom(await readHead(path, SUMMARY_BYTES), sessionId);
+      } catch {
+        // A rollout can disappear before its preview is read.
+      }
+    }
+    session.summary = summary ?? (basename(cwd) || cwd);
   }
 
   out.sort((a, b) => b.modifiedAt - a.modifiedAt);

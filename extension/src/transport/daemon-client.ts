@@ -34,6 +34,7 @@ export type ConnectionStatus = 'connecting' | 'authenticating' | 'ready' | 'retr
 
 const BACKOFF_MIN_MS = 250;
 const BACKOFF_MAX_MS = 10_000;
+const WAKE_REPLY_MS = 2000;
 
 export class DaemonClient {
   #ws: WebSocket | null = null;
@@ -41,6 +42,8 @@ export class DaemonClient {
   #backoff = BACKOFF_MIN_MS;
   #stopped = false;
   #ready = false;
+  #wakeProbe: number | undefined;
+  #retry: number | undefined;
   /** Set when a token is replaced after being refused. See `setToken`. */
   #token: string | null = null;
 
@@ -53,7 +56,8 @@ export class DaemonClient {
   }
 
   connect(): void {
-    if (this.#stopped) return;
+    if (this.#stopped || this.#ws !== null) return;
+    clearTimeout(this.#retry);
     this.#opts.onStatus('connecting');
 
     const ws = new WebSocket(`ws://127.0.0.1:${String(this.#opts.port)}`);
@@ -61,6 +65,7 @@ export class DaemonClient {
     this.#ws = ws;
 
     ws.onopen = () => {
+      if (this.#ws !== ws) return;
       this.#opts.onStatus('authenticating');
       ws.send(
         controlFrame({
@@ -74,6 +79,7 @@ export class DaemonClient {
     };
 
     ws.onmessage = (ev: MessageEvent<ArrayBuffer>) => {
+      if (this.#ws !== ws) return;
       /**
        * One bad message must not take the terminal with it.
        *
@@ -92,6 +98,7 @@ export class DaemonClient {
 
       try {
         if (frame.kind === 'control') {
+          if (frame.message.t === 'update-health') this.#clearWakeProbe();
           if (frame.message.t === 'auth-ok') {
             this.#ready = true;
             this.#backoff = BACKOFF_MIN_MS;
@@ -123,6 +130,8 @@ export class DaemonClient {
     };
 
     ws.onclose = () => {
+      if (this.#ws !== ws) return;
+      this.#clearWakeProbe();
       this.#ready = false;
       this.#ws = null;
       if (this.#stopped) {
@@ -131,13 +140,34 @@ export class DaemonClient {
       }
       // The daemon and Chrome race at login. Retrying is the normal path, not an error path.
       this.#opts.onStatus('retrying');
-      setTimeout(() => this.connect(), this.#backoff);
+      this.#retry = window.setTimeout(() => this.connect(), this.#backoff);
       this.#backoff = Math.min(BACKOFF_MAX_MS, this.#backoff * 2);
     };
 
     ws.onerror = () => {
       /* onclose always follows, and does the reconnect */
     };
+  }
+
+  /** Chrome can resume a tab whose locally open socket no longer answers requests. */
+  checkAfterWake(): void {
+    const ws = this.#ws;
+    if (!ws) {
+      this.connect();
+      return;
+    }
+    if (!this.#ready || ws.readyState !== WebSocket.OPEN || this.#wakeProbe !== undefined) return;
+    this.#wakeProbe = window.setTimeout(() => {
+      this.#clearWakeProbe();
+      // Use the ordinary close and attach path so the workspace and PTY stay in place.
+      if (this.#ws === ws) ws.close();
+    }, WAKE_REPLY_MS);
+    this.send({ t: 'update-health' });
+  }
+
+  #clearWakeProbe(): void {
+    clearTimeout(this.#wakeProbe);
+    this.#wakeProbe = undefined;
   }
 
   /**
@@ -187,6 +217,8 @@ export class DaemonClient {
 
   close(): void {
     this.#stopped = true;
+    clearTimeout(this.#retry);
+    this.#clearWakeProbe();
     this.#ws?.close();
   }
 

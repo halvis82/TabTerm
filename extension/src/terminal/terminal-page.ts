@@ -1989,7 +1989,7 @@ function watchHeldInput(): void {
   heldTimer = window.setInterval(() => {
     for (const { sessionId, text } of heldInput.release(Date.now())) {
       const pane = panesHost?.forSession(sessionId);
-      if (pane && text !== '') client?.write(pane.streamId, new TextEncoder().encode(text));
+      if (pane && text !== '') sendTerminalInput(pane, text);
     }
     if (heldInput.size === 0) {
       clearInterval(heldTimer);
@@ -3918,6 +3918,65 @@ function takeDroppedFiles(
 // Panes and layout
 // ---------------------------------------------------------------------------
 
+let workspaceInputReady = false;
+let wakingInput: {
+  workspace: string;
+  frames: Map<string, string>;
+  length: number;
+  overflowed: boolean;
+  timer: number;
+} | null = null;
+
+function clearWakingInput(): typeof wakingInput {
+  const pending = wakingInput;
+  wakingInput = null;
+  if (pending) clearTimeout(pending.timer);
+  return pending;
+}
+
+function beginWakingInput(): void {
+  if (!workspaceId || !attached || wakingInput?.workspace === workspaceId) return;
+  clearWakingInput();
+  wakingInput = {
+    workspace: workspaceId,
+    frames: new Map(),
+    length: 0,
+    overflowed: false,
+    timer: window.setTimeout(() => {
+      if (clearWakingInput()?.length)
+        showNotice('The connection did not recover in time. Please retype when it reconnects.');
+    }, 5000),
+  };
+}
+
+function flushWakingInput(workspace: string): void {
+  if (wakingInput?.workspace !== workspace || !workspaceInputReady) return;
+  const pending = clearWakingInput();
+  for (const [sessionId, text] of pending?.frames ?? []) {
+    const pane = panesHost?.forSession(sessionId);
+    if (pane?.streamId) client?.write(pane.streamId, new TextEncoder().encode(text));
+  }
+}
+
+function sendTerminalInput(pane: { sessionId: string; streamId: number }, data: string): void {
+  const pending = wakingInput;
+  if (pending && pending.workspace === workspaceId) {
+    // Mouse reports describe the old screen. Only keystrokes belong in the wake queue.
+    if (pending.overflowed || data.startsWith('\u001b[M') || data.startsWith('\u001b[<')) return;
+    if (pending.length + data.length > 4096) {
+      pending.frames.clear();
+      pending.length = 0;
+      pending.overflowed = true;
+      showNotice('Too much input arrived while reconnecting. Please retype when it reconnects.');
+      return;
+    }
+    pending.frames.set(pane.sessionId, (pending.frames.get(pane.sessionId) ?? '') + data);
+    pending.length += data.length;
+    return;
+  }
+  client?.write(pane.streamId, new TextEncoder().encode(data));
+}
+
 /** Counts bytes xterm has emitted, so a dead input path can be told apart from a dead renderer. */
 let inputBytesSeen = 0;
 /** Why the last edit was refused, so a test or a panel can report it. */
@@ -4017,6 +4076,13 @@ function buildHosts(): void {
         },
       });
     },
+    preferTextDrag: (paneId) => {
+      const sessionId = panesHost?.get(paneId)?.sessionId;
+      if (!sessionId) return false;
+      const foreground = sessionTitles.get(sessionId)?.process;
+      if (foreground?.split('/').pop() === 'codex') return true;
+      return agentSessions.has(sessionId) && agentSessionIds.get(sessionId)?.agent === 'codex';
+    },
     onData: (paneId, data) => {
       inputBytesSeen += data.length;
       const pane = panesHost?.get(paneId);
@@ -4049,7 +4115,7 @@ function buildHosts(): void {
       if (expansion) {
         launcher?.dismiss();
         const rewritten = backspaces(expansion.deleteCount) + expansion.insert;
-        client?.write(pane.streamId, new TextEncoder().encode(rewritten));
+        sendTerminalInput(pane, rewritten);
         return;
       }
       // The panel survives typing and goes when a command is actually sent. It is not a page
@@ -4080,7 +4146,7 @@ function buildHosts(): void {
         return;
       }
 
-      client?.write(pane.streamId, new TextEncoder().encode(data));
+      sendTerminalInput(pane, data);
     },
     onResize: (paneId, cols, rows) => {
       // Counted before anything decides what to do about it, including sizes this pane was told
@@ -7043,6 +7109,7 @@ function statusFor(s: ConnectionStatus): void {
   switch (s) {
     case 'connecting':
     case 'authenticating':
+      workspaceInputReady = false;
       setStatus('Connecting to tabtermd', 'warn');
       return;
     case 'ready':
@@ -7067,12 +7134,15 @@ function statusFor(s: ConnectionStatus): void {
       askForSettings();
       return;
     case 'retrying':
+      workspaceInputReady = false;
       cancelDroppedLookups();
       setStatus('tabtermd is not responding. Retrying', 'error');
       setFavicon('disconnected');
       connectionWasLost = true;
       return;
     case 'closed':
+      workspaceInputReady = false;
+      clearWakingInput();
       cancelDroppedLookups();
       setStatus('Disconnected', 'error');
       connectionWasLost = true;
@@ -7099,6 +7169,10 @@ function onControl(msg: ServerMessage): void {
       else client?.send({ t: 'create-session', ...attachSize() });
       return;
     }
+
+    case 'update-health':
+      if (workspaceId) flushWakingInput(workspaceId);
+      return;
 
     case 'session-created': {
       /*
@@ -7241,6 +7315,8 @@ function onControl(msg: ServerMessage): void {
        */
       attached = true;
       applyLayout(msg.layout);
+      workspaceInputReady = true;
+      flushWakingInput(msg.workspaceId);
       // Drawn after the layout, because the bars do not exist until the panes do.
       splitView?.refreshTitleBars();
 
@@ -9422,13 +9498,21 @@ async function start(): Promise<void> {
    * visible one works.
    */
   lookedAtTab = (): void => {
+    beginWakingInput();
+    client?.checkAfterWake();
     clearTimeout(rendererTimer);
     rendererTimer = undefined;
     panesHost?.restoreRenderers();
     // A tab brought forward with the find bar open, such as one a match was opened in, keeps it
     // open: focusing the terminal would take the keyboard from the box, and that closes the bar.
     if (findBar?.isOpen === true) findBar.focusInput();
-    else if (splitView?.focused) panesHost?.focus(splitView.focused);
+    else if (
+      splitView?.focused &&
+      !isTypingField(document.activeElement) &&
+      palette?.isOpen !== true &&
+      commandPanel?.isOpen !== true
+    )
+      panesHost?.focus(splitView.focused);
     /**
      * Looking at the tab is what clears an outcome.
      *
@@ -9472,6 +9556,9 @@ async function start(): Promise<void> {
     window.addEventListener(name, noticedTheTab, { capture: true, passive: true });
   }
   window.addEventListener('focus', noticedTheTab);
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted && document.visibilityState === 'visible') lookedAtTab();
+  });
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {

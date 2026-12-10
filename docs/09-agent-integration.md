@@ -392,6 +392,10 @@ subcommand:
 what every attempt to resume a Codex session produced. The table lives in
 `daemon/src/agent-resume.ts` so a third agent is a row rather than a branch.
 
+The resume list uses Codex's latest local session name, then the thread title from its read-only
+state database. A bounded preview of the first user request or the working folder names older
+sessions with missing metadata. The resume command always uses the stored conversation ID.
+
 **A resumed conversation runs with the same command a new one does**, flags and all, read from the
 live setting rather than from the defaults. Resuming used to take the executable alone and drop
 everything after it, so with `claude --dangerously-skip-permissions` configured a conversation

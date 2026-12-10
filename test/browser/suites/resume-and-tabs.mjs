@@ -42,6 +42,17 @@ r.ok(
   JSON.stringify([...new Set(resumable.map((s) => s.agent))]),
 );
 
+const codex = resumable.find((session) => session.agent === 'codex');
+if (codex) {
+  r.ok(
+    'the Codex resume card uses its saved name',
+    await waitFor(
+      a.client,
+      `[...document.querySelectorAll('.launcher-row.is-resume .launcher-strong')].some((node) => node.textContent === 'Recover the background terminal')`,
+    ),
+  );
+}
+
 /**
  * And every one of them belongs to this run rather than to the person running it.
  *

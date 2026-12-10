@@ -1049,10 +1049,11 @@ needs nothing from the program. A plain click moves vim's cursor only when vim h
 mouse, with `set mouse=a`, in this terminal and in iTerm alike: vim leaves the mouse off when a
 `~/.vimrc` exists, since its defaults are then not loaded.
 
-Mouse reporting mode conflicts with browser selection. When an application has enabled mouse
-reporting, a modifier override allows selection anyway, matching normal terminal convention. Nobody
-arrives knowing that, so a drag with no modifier held says so once per pane rather than appearing
-to be a terminal that has stopped selecting.
+Programs that request mouse reports normally receive drags. On macOS, Option-drag selects
+terminal text while mouse reporting is active. In a Codex pane, a plain drag also selects text
+using the terminal's own selection behavior. A plain click still reaches Codex, and scrolling
+still follows the mouse mode the program requested.
+
 
 ---
 

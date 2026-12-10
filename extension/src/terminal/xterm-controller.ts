@@ -16,6 +16,7 @@ import { MarkerRail } from './markers.js';
 import { HighlightLayer } from './highlights.js';
 import { closeColorPicker, openColorPicker } from './color-picker.js';
 import { dragIsTakenByProgram, MOUSE_HINT } from './mouse-hint.js';
+import { bindDragSelection } from './drag-selection.js';
 import { keysForClick } from './click-to-move.js';
 import { WheelRows } from './wheel-rows.js';
 import { encodeModifiedKey, modifyOtherKeysLevel } from './modified-keys.js';
@@ -27,6 +28,7 @@ export interface ControllerOptions {
   container: HTMLElement;
   onData: (data: string) => void;
   onResize: (cols: number, rows: number) => void;
+  preferTextDrag?: () => boolean;
   /**
    * Clearing, which is more than wiping this buffer.
    *
@@ -130,6 +132,7 @@ export class XtermController {
   #webgl: WebglAddon | null = null;
   #commandRelease: MouseEvent | null = null;
   #commandReleaseUsed = false;
+  #disposeDragSelection?: () => void;
   /** Said once per pane. A program that keeps the mouse would otherwise say it on every click. */
   #saidMouseHint = false;
 
@@ -338,7 +341,7 @@ export class XtermController {
     opts.container.addEventListener(
       'mousedown',
       (e) => {
-        if (this.#saidMouseHint) return;
+        if (this.#saidMouseHint || opts.preferTextDrag?.()) return;
         const mode = this.term.modes.mouseTrackingMode;
         if (!dragIsTakenByProgram(mode, { alt: e.altKey, shift: e.shiftKey })) return;
         this.#saidMouseHint = true;
@@ -363,6 +366,12 @@ export class XtermController {
     this.term.open(opts.container);
     this.#tryWebgl();
     this.#bindCommandClick();
+    if (this.term.element) {
+      this.#disposeDragSelection = bindDragSelection(
+        this.term.element,
+        () => this.term.modes.mouseTrackingMode !== 'none' && opts.preferTextDrag?.() === true,
+      );
+    }
     /*
      * Pictures: `imgcat` and the iTerm2 inline image protocol, and Sixel, as in iTerm2, WezTerm and
      * Ghostty. Drawn by the page from the output as it arrives, so they show live. A reload draws
@@ -1550,6 +1559,7 @@ export class XtermController {
   }
 
   dispose(): void {
+    this.#disposeDragSelection?.();
     clearTimeout(this.#markerTimer);
     clearTimeout(this.#retryTimer);
     for (const timer of this.#anchorTimers) clearTimeout(timer);

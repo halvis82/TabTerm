@@ -1,4 +1,5 @@
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -116,5 +117,54 @@ describe('reading Codex sessions', () => {
 
   it('offers nothing rather than failing when the store is not there', async () => {
     await expect(listCodexResumable({ store: join(root, 'no-such-store') })).resolves.toEqual([]);
+  });
+});
+
+it('prefers Codex’s latest saved name over older index rows and the database title', async () => {
+  const home = join(root, 'named');
+  const named = join(home, 'sessions', '2026', '12', '10');
+  mkdirSync(named, { recursive: true });
+  for (const id of ['renamed', 'database', 'prompt', 'untitled']) {
+    writeFileSync(
+      join(named, `rollout-2026-12-10T09-00-00-${id}.jsonl`),
+      [
+        meta(id, project),
+        { type: 'response_item', payload: { role: 'developer', text: 'a'.repeat(114 * 1024) } },
+        ...(id === 'prompt'
+          ? [
+              {
+                type: 'event_msg',
+                payload: {
+                  type: 'user_message',
+                  message: '<environment_context>x</environment_context>\nCheck the idle terminal',
+                },
+              },
+            ]
+          : []),
+      ]
+        .map((row) => JSON.stringify(row))
+        .join('\n'),
+    );
+  }
+  writeFileSync(
+    join(home, 'session_index.jsonl'),
+    [
+      { id: 'renamed', thread_name: 'Old name' },
+      { id: 'renamed', thread_name: 'Repair the wake path' },
+    ]
+      .map((row) => JSON.stringify(row))
+      .join('\n') + '\n{"partial":',
+  );
+  const db = new DatabaseSync(join(home, 'state_5.sqlite'));
+  db.exec(
+    "CREATE TABLE threads (id TEXT PRIMARY KEY, title TEXT); INSERT INTO threads VALUES ('renamed', 'Stale database name'), ('database', 'Compare the resume list')",
+  );
+  db.close();
+  const found = await listCodexResumable({ store: join(home, 'sessions') });
+  expect(Object.fromEntries(found.map((session) => [session.sessionId, session.summary]))).toEqual({
+    renamed: 'Repair the wake path',
+    database: 'Compare the resume list',
+    prompt: 'Check the idle terminal',
+    untitled: 'a-project',
   });
 });

@@ -310,6 +310,8 @@ const COVERS = [
   ['extension/src/launcher/stats-view', ['stats-persist', 'stats-scrolling']],
   ['daemon/src/dropped-files', ['drop-a-file']],
   ['extension/src/terminal/elapsed', ['timers-survive-refresh', 'terminal']],
+  ['extension/src/terminal/drag-selection', ['input-after-wake', 'the-mouse-reaches-the-program']],
+  ['extension/src/transport/daemon-client', ['input-after-wake', 'reattach']],
   ['daemon/src/codex-', ['resume-and-tabs']],
   ['daemon/src/cleanup', ['sessions']],
   ['daemon/src/pty-host/', ['survives-restart', 'resilience']],
@@ -735,6 +737,10 @@ function seedAgentConversations(home) {
   const codexDir = join(home, '.codex', 'sessions', '2026', '09', '25');
   mkdirSync(codexDir, { recursive: true });
   const codexId = '33333333-3333-4333-8333-333333333333';
+  writeFileSync(
+    join(home, '.codex', 'session_index.jsonl'),
+    JSON.stringify({ id: codexId, thread_name: 'Recover the background terminal' }) + '\n',
+  );
   const codexLines = [
     {
       type: 'session_meta',
