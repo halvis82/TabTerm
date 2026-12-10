@@ -30,10 +30,11 @@ const source = readFileSync(
 
 describe('what happens once a page has attached', () => {
   it('measures its panes again, because what the observer sent before was discarded', () => {
-    const after = source.slice(source.indexOf('attached = true;'));
-    const soon = after.slice(0, 1600);
+    const attached = source.indexOf('attached = true;');
+    const restoresFocus = source.indexOf('const askedFor = takeRequestedPane();', attached);
+    const after = source.slice(attached, restoresFocus);
     expect(
-      soon,
+      after,
       'a resize seen before attaching is dropped, so the settled size has to be sent here',
     ).toContain('refitAllPanes()');
   });
