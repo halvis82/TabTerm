@@ -370,6 +370,7 @@ export class XtermController {
       this.#disposeDragSelection = bindDragSelection(
         this.term.element,
         () => this.term.modes.mouseTrackingMode !== 'none' && opts.preferTextDrag?.() === true,
+        () => this.term.modes.mouseTrackingMode === 'any' && this.term.hasSelection(),
       );
     }
     /*

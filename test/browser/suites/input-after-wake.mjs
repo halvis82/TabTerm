@@ -93,15 +93,14 @@ try {
   const geo = JSON.parse(
     String(await evaluate(client, 'JSON.stringify(window.__tabterm.geometry())')),
   );
-  const mouse = (type, col, modifiers = 0) =>
+  const mouse = (type, col, buttons = type === 'mouseReleased' ? 0 : 1) =>
     client.send('Input.dispatchMouseEvent', {
       type,
       x: Math.round(geo.left + geo.cellWidth * col),
       y: Math.round(geo.top + geo.cellHeight * 2.5),
-      button: 'left',
-      buttons: type === 'mouseReleased' ? 0 : 1,
+      button: type === 'mouseMoved' ? 'none' : 'left',
+      buttons,
       clickCount: 1,
-      modifiers,
     });
   await mouse('mousePressed', 0.1);
   await mouse('mouseMoved', 24.5);
@@ -112,6 +111,26 @@ try {
     await telemetry(),
   );
   r.ok('the drag sends no button events to Codex', await shown('buttons:0'));
+  const selected = await evaluate(client, 'window.__tabterm.selection()');
+  await mouse('mouseMoved', 0.1, 0);
+  r.ok(
+    'moving the mouse with the button released keeps the exact selection',
+    String(selected).includes('these terminal') &&
+      (await evaluate(client, 'window.__tabterm.selection()')) === selected,
+    await telemetry(),
+  );
+  await evaluate(client, "navigator.clipboard.writeText('before-codex-copy')");
+  const copy = { key: 'c', code: 'KeyC', windowsVirtualKeyCode: 67, modifiers: 8 };
+  await client.send('Input.dispatchKeyEvent', { ...copy, type: 'rawKeyDown' });
+  await client.send('Input.dispatchKeyEvent', { ...copy, type: 'keyUp' });
+  r.ok(
+    'Command-C copies the selected text after the pointer moves',
+    String(selected).includes('these terminal') &&
+      (await waitFor(
+        client,
+        `navigator.clipboard.readText().then(text => text === ${JSON.stringify(selected)})`,
+      )),
+  );
   await mouse('mousePressed', 3.5);
   await mouse('mouseReleased', 3.5);
   r.ok('a click still sends a press and release to Codex', await shown('buttons:2'));

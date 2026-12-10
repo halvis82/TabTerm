@@ -6,13 +6,28 @@ const DRAG_DISTANCE = 4;
  * xterm normally gives both gestures to a mouse-tracking program. Wait for enough motion to
  * distinguish a drag, then enter xterm's existing Option-selection path from the original cell.
  */
-export function bindDragSelection(terminal: HTMLElement, enabled: () => boolean): () => void {
+export function bindDragSelection(
+  terminal: HTMLElement,
+  enabled: () => boolean,
+  keepSelectionOnHover: () => boolean,
+): () => void {
   const listeners = new AbortController();
   let gesture: AbortController | undefined;
   const cancel = (): void => {
     gesture?.abort();
     gesture = undefined;
   };
+
+  terminal.addEventListener(
+    'mousemove',
+    (event) => {
+      // xterm counts an all-motion report as user input, which clears selected text.
+      if (event.buttons === 0 && keepSelectionOnHover() && enabled()) {
+        event.stopImmediatePropagation();
+      }
+    },
+    { capture: true, signal: listeners.signal },
+  );
 
   terminal.addEventListener(
     'mousedown',
