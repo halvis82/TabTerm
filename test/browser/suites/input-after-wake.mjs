@@ -1,14 +1,20 @@
 // A backgrounded terminal retains its conversation, text selection and keyboard input.
+import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { activateTab, closeTab, newTab, reporter } from '../cdp.mjs';
-import { evaluate, finish, openTerminal, type, waitFor } from '../helpers.mjs';
+import { evaluate, finish, openTerminal, type, waitFor, waitUntil } from '../helpers.mjs';
 
 const r = reporter();
 const { client, tab } = await openTerminal();
 const program = fileURLToPath(new URL('../fixtures/wake-input.mjs', import.meta.url));
+const receivedKeys = join(process.env.TT_DAEMON_HOME, 'wake-input-keys');
 let other;
 const shown = (word) =>
   waitFor(client, `window.__tabterm.readScreen().includes(${JSON.stringify(word)})`, 5000);
+// Reattach may replay an older screen after the program has received and echoed a key.
+const received = (keys) =>
+  waitUntil(async () => (await readFile(receivedKeys, 'utf8')) === keys, 5000);
 const key = async (text) => {
   const params = {
     key: text,
@@ -38,7 +44,7 @@ const telemetry = () =>
   );
 
 try {
-  await type(client, `node ${JSON.stringify(program)}`);
+  await type(client, `node ${JSON.stringify(program)} ${JSON.stringify(receivedKeys)}`);
   r.ok('the mouse-tracking program drew its screen', await shown('Select these terminal words'));
   const original = await evaluate(client, 'JSON.stringify(window.__tabterm.paneSessions())');
   const sessionId = JSON.parse(String(original))[0].sessionId;
@@ -63,7 +69,6 @@ try {
     hook.status === 204 &&
       (await waitFor(client, "window.__tabterm.faviconNow().showing === 'running'")),
   );
-
   other = await newTab('about:blank');
   await activateTab(other.id);
   r.ok(
@@ -86,7 +91,7 @@ try {
   await key('w');
   r.ok(
     'the PTY received the first key',
-    await shown('keys:w'),
+    await received('w'),
     `${beforeKey} -> ${await telemetry()}`,
   );
 
@@ -120,16 +125,28 @@ try {
     await telemetry(),
   );
   await evaluate(client, "navigator.clipboard.writeText('before-codex-copy')");
-  const copy = { key: 'c', code: 'KeyC', windowsVirtualKeyCode: 67, modifiers: 8 };
+  const copy = { key: 'c', code: 'KeyC', windowsVirtualKeyCode: 67, modifiers: 4 };
   await client.send('Input.dispatchKeyEvent', { ...copy, type: 'rawKeyDown' });
   await client.send('Input.dispatchKeyEvent', { ...copy, type: 'keyUp' });
   r.ok(
     'Command-C copies the selected text after the pointer moves',
     String(selected).includes('these terminal') &&
-      (await waitFor(
-        client,
-        `navigator.clipboard.readText().then(text => text === ${JSON.stringify(selected)})`,
+      (await waitUntil(
+        async () => (await evaluate(client, 'navigator.clipboard.readText()')) === selected,
+        5000,
       )),
+  );
+  await client.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: Math.round(geo.left + geo.cellWidth * 9.5),
+    y: Math.round(geo.top + geo.cellHeight * 6.5),
+    modifiers: 4,
+  });
+  r.ok(
+    'Command-hover still finds links without clearing the selection',
+    (await waitFor(client, 'window.__tabterm.linkCopy().shown', 5000)) &&
+      (await evaluate(client, 'window.__tabterm.selection()')) === selected,
+    await telemetry(),
   );
   await mouse('mousePressed', 3.5);
   await mouse('mouseReleased', 3.5);
@@ -179,7 +196,7 @@ try {
   );
   r.ok(
     'keyboard input reaches the original program after recovery',
-    await shown('keys:wk'),
+    await received('wk'),
     await telemetry(),
   );
 } finally {

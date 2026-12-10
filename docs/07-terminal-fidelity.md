@@ -1052,8 +1052,9 @@ mouse, with `set mouse=a`, in this terminal and in iTerm alike: vim leaves the m
 Programs that request mouse reports normally receive drags. On macOS, Option-drag selects
 terminal text while mouse reporting is active. In a Codex pane, a plain drag also selects text
 using the terminal's own selection behavior. The selection stays available to copy when the
-pointer moves after release. TabTerm pauses hover reports while text is selected. A plain click
-still reaches Codex, and scrolling still follows the mouse mode the program requested.
+pointer moves after release. TabTerm pauses hover reports to Codex while text is selected and
+continues to recognize links under the pointer. A plain click still reaches Codex, and
+scrolling still follows the mouse mode the program requested.
 
 
 ---

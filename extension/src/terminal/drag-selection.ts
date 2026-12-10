@@ -11,6 +11,7 @@ export function bindDragSelection(
   enabled: () => boolean,
   keepSelectionOnHover: () => boolean,
 ): () => void {
+  const screen = terminal.querySelector<HTMLElement>('.xterm-screen');
   const listeners = new AbortController();
   let gesture: AbortController | undefined;
   const cancel = (): void => {
@@ -18,11 +19,22 @@ export function bindDragSelection(
     gesture = undefined;
   };
 
+  // xterm counts an all-motion report as user input, which clears selected text.
+  const pauseHover = (event: MouseEvent): boolean =>
+    event.buttons === 0 && keepSelectionOnHover() && enabled();
+  // Let xterm's linkifier on the screen see the hover before stopping its mouse report
+  // at the parent terminal. Catch moves over the rest of the terminal on the way in.
+  screen?.addEventListener(
+    'mousemove',
+    (event) => {
+      if (pauseHover(event)) event.stopPropagation();
+    },
+    { signal: listeners.signal },
+  );
   terminal.addEventListener(
     'mousemove',
     (event) => {
-      // xterm counts an all-motion report as user input, which clears selected text.
-      if (event.buttons === 0 && keepSelectionOnHover() && enabled()) {
+      if (pauseHover(event) && (!screen || !event.composedPath().includes(screen))) {
         event.stopImmediatePropagation();
       }
     },
@@ -44,8 +56,7 @@ export function bindDragSelection(
         return;
       }
       const target = down.target;
-      if (!(target instanceof Element)) return;
-      if (!target.closest('.xterm-screen')) return;
+      if (!(target instanceof Element) || !screen?.contains(target)) return;
       down.preventDefault();
       down.stopImmediatePropagation();
       cancel();
